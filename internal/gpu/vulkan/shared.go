@@ -81,7 +81,8 @@ type device struct {
 	setLayouts                  [3]uintptr
 	passSetLayout               uintptr
 	layout, passLayout          uintptr
-	vs, fs, passVS, down, blur  uintptr
+	vs, fs, passVS, down, blur, nv12Y, nv12UV uintptr
+	nv12YPipe, nv12UVPipe                     uintptr
 	cache                       uintptr
 	cacheLoaded, cacheSaveDirty bool
 
@@ -711,7 +712,12 @@ func (d *device) destroy() {
 		for _, p := range d.passPipes {
 			call(d.vk.destroyPipeline, d.dev, p, 0)
 		}
-		for _, m := range []uintptr{d.vs, d.fs, d.passVS, d.down, d.blur} {
+		for _, p := range []uintptr{d.nv12YPipe, d.nv12UVPipe} {
+			if p != 0 {
+				call(d.vk.destroyPipeline, d.dev, p, 0)
+			}
+		}
+		for _, m := range []uintptr{d.vs, d.fs, d.passVS, d.down, d.blur, d.nv12Y, d.nv12UV} {
 			if m != 0 {
 				call(d.vk.destroyShaderModule, d.dev, m, 0)
 			}

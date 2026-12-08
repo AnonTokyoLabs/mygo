@@ -20,6 +20,9 @@ type Offscreen struct {
 	readSlot [2]int
 	readSize [2]int
 	last     int
+	nv12     bool
+	nv12Y    *vkImage
+	nv12UV   *vkImage
 	// Partial draws each frame only where it changed since the one
 	// before, as a window's renderer does, rather than whole.
 	Partial bool
@@ -48,6 +51,16 @@ func (o *Offscreen) Software() bool { return o.r.Software() }
 // RGBA16Float (Renderer.SetWide), which Read then returns, and reports
 // whether they do.
 func (o *Offscreen) SetWide(on bool) bool { return o.r.SetWide(on) }
+
+// SetNV12 has Draw convert the rendered BGRA frame to BT.709 limited-range
+// NV12 on the GPU before readback, cutting host transfer size by 62.5%.
+func (o *Offscreen) SetNV12(on bool) bool {
+	if on && (o.r.wide || !o.r.canNV12()) {
+		on = false
+	}
+	o.nv12 = on
+	return o.nv12
+}
 
 // Render draws s and returns its pixels, as the CPU renderer draws them:
 // premultiplied BGRA rows from the top, or, wide, RGBA rows of half
@@ -96,7 +109,26 @@ func (o *Offscreen) Draw(s *scene.Scene) error {
 		return nil
 	}
 	i := (o.last + 1) % len(o.read)
+	useNV12 := o.nv12 && !r.wide && s.Width%2 == 0 && s.Height%2 == 0
 	n := uint64(s.Width * s.Height * o.bpp())
+	if useNV12 {
+		n = uint64(s.Width * s.Height * 3 / 2)
+		if o.nv12Y == nil || o.nv12Y.w != s.Width || o.nv12Y.h != s.Height {
+			r.drop(o.nv12Y)
+			r.drop(o.nv12UV)
+			o.nv12Y, o.nv12UV = nil, nil
+			yIm, err := r.newImage(s.Width, s.Height, formatR8Unorm, imageUsageColor|imageUsageTransferSrc)
+			if err != nil {
+				return err
+			}
+			uvIm, err := r.newImage(s.Width/2, s.Height/2, formatR8G8Unorm, imageUsageColor|imageUsageTransferSrc)
+			if err != nil {
+				r.destroyImage(yIm)
+				return err
+			}
+			o.nv12Y, o.nv12UV = yIm, uvIm
+		}
+	}
 	if b := o.read[i]; b == nil || b.size < n {
 		if b != nil {
 			r.waitAll()
@@ -111,6 +143,9 @@ func (o *Offscreen) Draw(s *scene.Scene) error {
 	}
 	buf := o.read[i]
 	err := r.drawFrame(s, damage, known, o.target, func() error {
+		if useNV12 {
+			return r.readBackNV12(o.target, o.nv12Y, o.nv12UV, buf.buf)
+		}
 		r.readBack(o.target, buf.buf, 0)
 		return nil
 	})
@@ -188,6 +223,8 @@ func (o *Offscreen) Release() {
 	}
 	r.waitAll()
 	r.destroyImage(o.target)
+	r.destroyImage(o.nv12Y)
+	r.destroyImage(o.nv12UV)
 	for _, b := range o.read {
 		r.freeHostBuffer(b)
 	}
@@ -245,6 +282,9 @@ func (f *Frames) PixelsPrev() ([]byte, error) { return f.o.PixelsPrev() }
 // premultiplied BGRA rows from the top, 4×w bytes each. It waits for the
 // GPU to finish the frame.
 func (f *Frames) Read(dst []byte) error { return f.o.Read(dst) }
+
+// SetNV12 enables GPU-side BGRA->NV12 conversion prior to host readback.
+func (f *Frames) SetNV12(on bool) bool { return f.o.SetNV12(on) }
 
 // Release frees what the Frames hold.
 func (f *Frames) Release() { f.o.Release() }

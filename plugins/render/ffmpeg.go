@@ -42,9 +42,14 @@ func newFFmpegSink(ctx context.Context, spec videoSpec) (_ sink, err error) {
 			s.abort()
 		}
 	}()
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-		"-f", "rawvideo", "-pix_fmt", "bgra", "-s", fmt.Sprintf("%dx%d", spec.w, spec.h),
-		"-framerate", fmt.Sprintf("%d/%d", spec.num, spec.den), "-i", "pipe:0"}
+	inFmt := "bgra"
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "rawvideo"}
+	if spec.nv12 {
+		inFmt = "nv12"
+		args = append(args, "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709")
+	}
+	args = append(args, "-pix_fmt", inFmt, "-s", fmt.Sprintf("%dx%d", spec.w, spec.h),
+		"-framerate", fmt.Sprintf("%d/%d", spec.num, spec.den), "-i", "pipe:0")
 	if spec.sound != nil {
 		if s.sound, err = writeRaw(filepath.Dir(spec.path), spec.sound); err != nil {
 			return nil, err

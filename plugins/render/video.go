@@ -86,6 +86,7 @@ type videoSpec struct {
 	// alpha, premultiplied.
 	bitrate, audioBitrate int
 	alpha                 bool
+	nv12                  bool
 	// sound is the sound track, interleaved stereo at 48 kHz, nil for
 	// none.
 	sound  []int16
@@ -158,6 +159,12 @@ func Video(ctx context.Context, comp Composition, path string, o Options) error 
 	spec.path = tmp
 	err = run(ctx, comp, o, func(s *session, d drawer) (sink, error) {
 		if o.Encoder == FFmpeg {
+			samples, _ := comp.MotionBlur.shutter()
+			if !spec.alpha && spec.codec != ProRes && spec.codec != ProRes4444 && samples <= 1 && d != nil {
+				if nd, ok := d.(nv12Drawer); ok && nd.enableNV12() {
+					spec.nv12 = true
+				}
+			}
 			return newFFmpegSink(ctx, spec)
 		}
 		return newVideoSink(spec, d)

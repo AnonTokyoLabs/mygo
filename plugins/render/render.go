@@ -331,6 +331,12 @@ type pipelinedDrawer interface {
 	pixelsPrev() ([]byte, error)
 }
 
+// nv12Drawer is an optional GPU drawer that can convert frames to BT.709
+// limited-range NV12 on the GPU before host readback.
+type nv12Drawer interface {
+	enableNV12() bool
+}
+
 // newDrawer returns the drawer o asks for, of frames of w×h pixels.
 func newDrawer(r Renderer, w, h int) (drawer, error) {
 	if r != CPU {
