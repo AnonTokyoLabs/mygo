@@ -888,12 +888,11 @@ const (
 // noPartial draws every frame whole, for measurements that compare.
 var noPartial = os.Getenv("MYGO_PARTIAL") == "0"
 
-// beginRendering begins rendering into target, cleared to the color s
-// starts with, or keeping what it holds (load), with the frame's state.
-func (r *Renderer) beginRendering(target *vkImage, load bool, s *scene.Scene, d *drawState) {
-	c := s.Clear.Premul(1)
+// beginRendering begins rendering into target, cleared to clearCol, or
+// keeping what it holds (load), with the frame's state.
+func (r *Renderer) beginRendering(target *vkImage, load bool, clearCol [4]float32, s *scene.Scene, d *drawState) {
 	r.scratch.color = renderingAttachmentInfo{sType: stRenderingAttachmentInfo, view: target.view, layout: layoutColor,
-		loadOp: loadOpClear, storeOp: storeOpStore, clear: [4]float32{c[0], c[1], c[2], c[3]}}
+		loadOp: loadOpClear, storeOp: storeOpStore, clear: clearCol}
 	if load {
 		r.scratch.color.loadOp = loadOpLoad
 	}
@@ -927,13 +926,59 @@ type passState struct {
 // noScissor is no scissor rectangle set.
 var noScissor = gpu.Scissor{Left: -1}
 
+// fullClearColor reports whether batch 0 is a single unclipped opaque solid
+// rectangle covering the entire frame, in which case its color can be folded
+// directly into the render pass loadOpClear and batch 0 skipped.
+func fullClearColor(s *scene.Scene, d *drawState) ([4]float32, bool) {
+	if len(d.b.Batches) == 0 {
+		return [4]float32{}, false
+	}
+	b := d.b.Batches[0]
+	if b.Count != 1 || b.Effect != nil || b.Backdrop != 0 || b.ClipMask != 0 || b.Image != 0 || b.Hole {
+		return [4]float32{}, false
+	}
+	sc := frameScissor(b.Scissor, s)
+	if sc.Left > 0 || sc.Top > 0 || sc.Right < int32(s.Width) || sc.Bottom < int32(s.Height) {
+		return [4]float32{}, false
+	}
+	in := &d.b.Instances[b.Start]
+	if in.Params[0] != 0 || in.Params[2] != 0 || in.Color[3]*in.Params[3] < 1 {
+		return [4]float32{}, false
+	}
+	if in.Radii != ([4]float32{}) || in.UV != ([4]float32{}) {
+		return [4]float32{}, false
+	}
+	if in.Transform0[3] != 0 || in.Transform0[0] != 1 || in.Transform0[1] != 0 || in.Transform0[2] != 0 ||
+		in.Transform1[0] != 0 || in.Transform1[1] != 1 || in.Transform1[2] != 0 || in.Transform2 != ([4]float32{}) {
+		return [4]float32{}, false
+	}
+	if in.Transform1[3] != 3 {
+		if in.ClipRadii != ([4]float32{}) || in.Clip[0] > 0 || in.Clip[1] > 0 ||
+			in.Clip[0]+in.Clip[2] < float32(s.Width) || in.Clip[1]+in.Clip[3] < float32(s.Height) {
+			return [4]float32{}, false
+		}
+	}
+	if in.Rect[0] > 0 || in.Rect[1] > 0 || in.Rect[0]+in.Rect[2] < float32(s.Width) || in.Rect[1]+in.Rect[3] < float32(s.Height) {
+		return [4]float32{}, false
+	}
+	return [4]float32{in.Color[0], in.Color[1], in.Color[2], 1}, true
+}
+
 // drawBuilt records drawing s, built with d (build), into target, whole
 // or, unless part is nil, in its rectangles: what target holds elsewhere
 // is kept.
 func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part *gpu.Part) error {
 	vk := &r.d.vk
 	r.barrier(target, layoutColor)
-	r.beginRendering(target, part != nil, s, d)
+	clearCol := s.Clear.Premul(1)
+	startBatch := 0
+	if part == nil && target.w == s.Width && target.h == s.Height {
+		if fc, ok := fullClearColor(s, d); ok {
+			clearCol = fc
+			startBatch = 1
+		}
+	}
+	r.beginRendering(target, part != nil, clearCol, s, d)
 	whole := []gpu.Scissor{{Right: int32(s.Width), Bottom: int32(s.Height)}}
 	areas := whole
 	if part != nil {
@@ -941,7 +986,8 @@ func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part
 		r.clearAreas(s, areas)
 	}
 	st := passState{scissor: noScissor}
-	for i, b := range d.b.Batches {
+	for i := startBatch; i < len(d.b.Batches); i++ {
+		b := d.b.Batches[i]
 		sc := frameScissor(b.Scissor, s)
 		want := d.pipes[i]
 		if part != nil {
@@ -958,7 +1004,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part
 				return err
 			}
 			r.barrier(target, layoutColor)
-			r.beginRendering(target, true, s, d)
+			r.beginRendering(target, true, clearCol, s, d)
 			st = passState{scissor: noScissor}
 		}
 		if want != st.pipe {
