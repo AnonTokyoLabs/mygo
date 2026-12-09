@@ -1209,14 +1209,22 @@ func (b *Builder) addEffect(s *scene.Scene, op *scene.Op) {
 		}
 		return
 	}
+	m := op.Transform
+	r := op.Rect
+	if !b.NoFold && fx.Effect.Shader != nil {
+		if tx, ty, ok := m.Translation(); ok {
+			r.X, r.Y = r.X+tx, r.Y+ty
+			m = scene.Affine{}
+		}
+	}
 	p := &fx.Params
 	in := Instance{
-		Rect: rect(op.Rect), Radii: scene.Corners(op.Rect, op.Radii, op.Continuous),
+		Rect: rect(r), Radii: scene.Corners(r, op.Radii, op.Continuous),
 		Inner: p[0], Color: p[1], Color2: p[2], Border: p[3], Grad: p[4],
 		Clip: rect(cur.rect), ClipRadii: cur.radii,
 		Params: [4]float32{6, 0, 1, opacity(op.Opacity)},
 	}
-	if !b.prepare(&in, op.Transform, cur) {
+	if !b.prepare(&in, m, cur) {
 		return
 	}
 	batch := Batch{Start: len(b.Instances), Count: 1, Scissor: cur.scissor, Effect: fx.Effect, ClipMask: b.preparedMask}
@@ -1316,8 +1324,16 @@ func (b *Builder) addInstances(op *scene.Op, fx *scene.EffectOp, cur *clip) {
 		return
 	}
 	// What every quad shares: the transform and the clip.
-	shared := Instance{Rect: rect(op.Rect), Params: [4]float32{6, 0, 1, opacity(op.Opacity)}}
-	if !b.prepare(&shared, op.Transform, cur) {
+	m := op.Transform
+	tx, ty := float32(0), float32(0)
+	if !b.NoFold {
+		if dx, dy, ok := m.Translation(); ok {
+			tx, ty, m = dx, dy, scene.Affine{}
+		}
+	}
+	r := scene.Rect{X: op.Rect.X + tx, Y: op.Rect.Y + ty, W: op.Rect.W, H: op.Rect.H}
+	shared := Instance{Rect: rect(r), Params: [4]float32{6, 0, 1, opacity(op.Opacity)}}
+	if !b.prepare(&shared, m, cur) {
 		return
 	}
 	batch := Batch{Start: len(b.Instances), Scissor: cur.scissor, Effect: fx.Effect, ClipMask: b.preparedMask, Shader: fx, Uniforms: b.uniformsOf(fx)}
@@ -1326,9 +1342,16 @@ func (b *Builder) addInstances(op *scene.Op, fx *scene.EffectOp, cur *clip) {
 			batch.Textures[i] = b.imageTexture(img)
 		}
 	}
+	scL, scT := float32(cur.scissor.Left)-1, float32(cur.scissor.Top)-1
+	scR, scB := float32(cur.scissor.Right)+1, float32(cur.scissor.Bottom)+1
 	for k := range fx.InstanceCount() {
 		quad, size := fx.InstanceRect(k)
 		if quad.Empty() {
+			continue
+		}
+		quad.X += tx
+		quad.Y += ty
+		if !m.Set && (quad.X+quad.W < scL || quad.X > scR || quad.Y+quad.H < scT || quad.Y > scB) {
 			continue
 		}
 		in := shared

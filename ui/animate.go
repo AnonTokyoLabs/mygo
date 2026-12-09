@@ -129,9 +129,14 @@ func (m Matrix) scene(scale float32) scene.Affine {
 // what it paints: fills, borders, texts, paths and images. Rectangles keep
 // their edges on whole pixels before they are transformed.
 func (p *Painter) Transform(m Matrix, fn func()) {
+	scene.FoldTranslations()
 	xf, clip := p.xf, p.clip
 	t := m.scene(p.scale)
 	if !t.Set {
+		if !p.xf.Set {
+			fn()
+			return
+		}
 		t = scene.Affine{A: 1, D: 1, Set: true}
 	}
 	p.xf = p.xf.Mul(t)
