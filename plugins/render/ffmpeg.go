@@ -15,17 +15,27 @@ import (
 	"strings"
 )
 
-// ffmpegSink pipes the frames to ffmpeg, as raw BGRA, and the sound
-// track from a file it reads as a second input.
+// ffmpegSink pipes the frames to ffmpeg, as raw BGRA or NV12, and the sound
+// track from a file it reads as a second input. A background writer goroutine
+// with a small ring of reusable frame buffers decouples GPU rendering from
+// blocking pipe writes.
 type ffmpegSink struct {
-	spec  videoSpec
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	w     *bufio.Writer
-	errs  bytes.Buffer
-	sound string // the file of the sound track, "" for none
-	buf   []byte
+	spec       videoSpec
+	cmd        *exec.Cmd
+	in         io.WriteCloser
+	w          *bufio.Writer
+	errs       bytes.Buffer
+	sound      string // the file of the sound track, "" for none
+	freeCh     chan []byte
+	writeCh    chan []byte
+	stopCh     chan struct{}
+	writerDone chan struct{}
+	writeErr   error
+	closed     bool
+	aborted    bool
 }
+
+const ffmpegRingSlots = 4
 
 func newFFmpegSink(ctx context.Context, spec videoSpec) (_ sink, err error) {
 	bin := spec.ffmpeg
@@ -76,7 +86,54 @@ func newFFmpegSink(ctx context.Context, spec videoSpec) (_ sink, err error) {
 		return nil, fmt.Errorf("render: ffmpeg: %w", err)
 	}
 	s.w = bufio.NewWriterSize(s.in, 1<<20)
+	s.freeCh = make(chan []byte, ffmpegRingSlots)
+	for range ffmpegRingSlots {
+		s.freeCh <- nil
+	}
+	s.writeCh = make(chan []byte, ffmpegRingSlots)
+	s.stopCh = make(chan struct{})
+	s.writerDone = make(chan struct{})
+	go s.runWriter()
 	return s, nil
+}
+
+func (s *ffmpegSink) runWriter() {
+	defer close(s.writerDone)
+	var writeErr error
+loop:
+	for {
+		select {
+		case <-s.stopCh:
+			break loop
+		case buf, ok := <-s.writeCh:
+			if !ok {
+				break loop
+			}
+			if writeErr == nil {
+				if _, err := s.w.Write(buf); err != nil {
+					writeErr = err
+				}
+			}
+			s.freeCh <- buf
+			if writeErr != nil {
+				break loop
+			}
+		}
+	}
+	if writeErr == nil {
+		select {
+		case <-s.stopCh:
+		default:
+			writeErr = s.w.Flush()
+		}
+	}
+	_ = s.in.Close()
+	waitErr := s.cmd.Wait()
+	if writeErr != nil {
+		s.writeErr = writeErr
+	} else if waitErr != nil {
+		s.writeErr = waitErr
+	}
 }
 
 // writeRaw writes the sound track into a file of its own in dir.
@@ -143,18 +200,29 @@ func (s *ffmpegSink) videoArgs() []string {
 }
 
 func (s *ffmpegSink) frame(_ int, pix []byte) error {
+	var dst []byte
+	select {
+	case dst = <-s.freeCh:
+	case <-s.writerDone:
+		return s.formatErr(s.writeErr)
+	}
+	if cap(dst) < len(pix) {
+		dst = make([]byte, len(pix))
+	} else {
+		dst = dst[:len(pix)]
+	}
 	if s.spec.alpha {
 		// ffmpeg's BGRA is straight.
-		if len(s.buf) < len(pix) {
-			s.buf = make([]byte, len(pix))
-		}
-		unpremultiplyBGRA(s.buf, pix)
-		pix = s.buf[:len(pix)]
+		unpremultiplyBGRA(dst, pix)
+	} else {
+		copy(dst, pix)
 	}
-	if _, err := s.w.Write(pix); err != nil {
-		return s.failed(err)
+	select {
+	case s.writeCh <- dst:
+		return nil
+	case <-s.writerDone:
+		return s.formatErr(s.writeErr)
 	}
-	return nil
 }
 
 // unpremultiplyBGRA copies premultiplied BGRA pixels into straight ones.
@@ -166,24 +234,26 @@ func unpremultiplyBGRA(dst, src []byte) {
 	}
 }
 
-// failed returns what ffmpeg said once it stopped, after err.
-func (s *ffmpegSink) failed(err error) error {
-	s.in.Close()
-	s.cmd.Wait()
+// formatErr returns what ffmpeg said once it stopped, after err.
+func (s *ffmpegSink) formatErr(err error) error {
 	if msg := strings.TrimSpace(s.errs.String()); msg != "" {
 		return errors.New("render: ffmpeg: " + msg)
+	}
+	if err == nil {
+		return errors.New("render: ffmpeg: writer stopped unexpectedly")
 	}
 	return fmt.Errorf("render: ffmpeg: %w", err)
 }
 
 func (s *ffmpegSink) close() error {
 	defer s.removeSound()
-	if err := s.w.Flush(); err != nil {
-		return s.failed(err)
+	if !s.closed {
+		s.closed = true
+		close(s.writeCh)
 	}
-	s.in.Close()
-	if err := s.cmd.Wait(); err != nil {
-		return s.failed(err)
+	<-s.writerDone
+	if s.writeErr != nil {
+		return s.formatErr(s.writeErr)
 	}
 	return nil
 }
@@ -196,12 +266,23 @@ func (s *ffmpegSink) removeSound() {
 }
 
 func (s *ffmpegSink) abort() {
-	if s.in != nil {
-		s.in.Close()
-	}
-	if s.cmd != nil && s.cmd.Process != nil {
-		s.cmd.Process.Kill()
-		s.cmd.Wait()
+	if s.writerDone != nil {
+		if !s.aborted {
+			s.aborted = true
+			close(s.stopCh)
+			if s.cmd != nil && s.cmd.Process != nil {
+				_ = s.cmd.Process.Kill()
+			}
+		}
+		<-s.writerDone
+	} else {
+		if s.in != nil {
+			_ = s.in.Close()
+		}
+		if s.cmd != nil && s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
+			_ = s.cmd.Wait()
+		}
 	}
 	s.removeSound()
 }
