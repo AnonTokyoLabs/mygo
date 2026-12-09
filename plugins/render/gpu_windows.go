@@ -8,11 +8,10 @@ import (
 )
 
 // d3dDrawer draws frames with Direct3D 11, into a window that never shows,
-// whose frames it reads back through a staging texture.
+// reading them back directly from alternating mapped staging textures.
 type d3dDrawer struct {
 	f    *d3d11.Frames
 	gpu  string
-	pix  []byte
 	w, h int
 }
 
@@ -32,13 +31,8 @@ func newGPUDrawer(w, h int, required bool) (drawer, error) {
 }
 
 func (d *d3dDrawer) submit(s *scene.Scene) error { return d.f.Draw(s) }
-
-func (d *d3dDrawer) pixels() ([]byte, error) {
-	if n := d.w * d.h * 4; len(d.pix) != n {
-		d.pix = make([]byte, n)
-	}
-	return d.pix, d.f.Read(d.pix, d.w, d.h)
-}
+func (d *d3dDrawer) pixels() ([]byte, error)     { return d.f.Pixels(d.w, d.h) }
+func (d *d3dDrawer) pixelsPrev() ([]byte, error) { return d.f.PixelsPrev(d.w, d.h) }
 
 func (d *d3dDrawer) name() string { return "Direct3D 11 (" + d.gpu + ")" }
 func (d *d3dDrawer) release()     { d.f.Release() }

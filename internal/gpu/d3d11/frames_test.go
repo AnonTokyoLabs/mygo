@@ -78,3 +78,67 @@ func TestFramesOnThreads(t *testing.T) {
 		}
 	}
 }
+
+// TestFramesPipelined verifies that alternating double-buffered Draw +
+// PixelsPrev / Pixels produces bit-identical bytes to sequential Draw + Read.
+func TestFramesPipelined(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const steps = 10
+	m := gputest.NewChanging(42)
+	s := m.Scene()
+	f, err := NewFrames(s.Width, s.Height)
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer f.Release()
+
+	want := make([][]byte, steps)
+	pix := make([]byte, 4*s.Width*s.Height)
+	for step := range steps {
+		if step > 0 {
+			m.Change(s)
+		}
+		if err := f.Draw(s); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Read(pix, s.Width, s.Height); err != nil {
+			t.Fatal(err)
+		}
+		want[step] = bytes.Clone(pix)
+	}
+
+	f2, err := NewFrames(s.Width, s.Height)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Release()
+
+	m2 := gputest.NewChanging(42)
+	s2 := m2.Scene()
+	for step := range steps {
+		if step > 0 {
+			m2.Change(s2)
+		}
+		if err := f2.Draw(s2); err != nil {
+			t.Fatal(err)
+		}
+		if step > 0 {
+			got, err := f2.PixelsPrev(s2.Width, s2.Height)
+			if err != nil {
+				t.Fatalf("step %d PixelsPrev: %v", step, err)
+			}
+			if !bytes.Equal(got, want[step-1]) {
+				t.Fatalf("step %d PixelsPrev: %d bytes differ", step-1, differing(got, want[step-1]))
+			}
+		}
+	}
+	got, err := f2.Pixels(s2.Width, s2.Height)
+	if err != nil {
+		t.Fatalf("final Pixels: %v", err)
+	}
+	if !bytes.Equal(got, want[steps-1]) {
+		t.Fatalf("step %d Pixels: %d bytes differ", steps-1, differing(got, want[steps-1]))
+	}
+}

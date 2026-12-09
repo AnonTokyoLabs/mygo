@@ -154,16 +154,23 @@ func (o *Offscreen) Release() {
 }
 
 // Frames draws frames one after another into a window that never shows,
-// for videos (plugins/render): Draw draws one and copies it into a
-// staging texture kept from frame to frame, without waiting for the GPU;
-// Read waits for it and copies its pixels. Each Frames has a device of
-// its own (ownDevice), so that Frames on several threads draw at once,
-// beside the windows' renderers.
+// for videos (plugins/render): Draw draws one and copies it into one of
+// two alternating staging textures kept from frame to frame, without
+// waiting for the GPU; Pixels/PixelsPrev map a staging texture directly
+// (zero-copy when RowPitch matches 4×w), letting the caller submit frame i
+// before reading frame i-1. Each Frames has a device of its own (ownDevice),
+// so that Frames on several threads draw at once, beside the windows'
+// renderers.
 type Frames struct {
-	r       *Renderer
-	hwnd    uintptr
-	staging uintptr
-	w, h    int
+	r          *Renderer
+	hwnd       uintptr
+	staging    [2]uintptr
+	last       int
+	mappedIdx  int
+	mappedData uintptr
+	mappedRow  uint32
+	scratch    []byte
+	w, h       int
 }
 
 // NewFrames returns a Frames drawing frames of w×h pixels.
@@ -177,7 +184,7 @@ func NewFrames(w, h int) (*Frames, error) {
 		destroyWindow(hwnd)
 		return nil, err
 	}
-	return &Frames{r: r, hwnd: hwnd}, nil
+	return &Frames{r: r, hwnd: hwnd, last: -1, mappedIdx: -1}, nil
 }
 
 // Software reports whether the frames draw with WARP, Windows' software
@@ -204,21 +211,40 @@ func (f *Frames) Name() string {
 	return syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(&desc[0])), 128))
 }
 
-// Draw draws s whole, and copies it for Read.
+func (f *Frames) unmap() {
+	if f.mappedIdx >= 0 {
+		call(f.r.ctx, ctxUnmap, f.staging[f.mappedIdx], 0)
+		f.mappedIdx = -1
+		f.mappedData = 0
+		f.mappedRow = 0
+	}
+}
+
+// Draw draws s whole, and copies it into the next staging slot for
+// Pixels/PixelsPrev/Read without waiting for the GPU.
 func (f *Frames) Draw(s *scene.Scene) error {
 	r := f.r
 	if err := r.draw(s); err != nil {
 		return err
 	}
-	if f.staging == 0 || f.w != r.bw || f.h != r.bh {
-		free(&f.staging)
+	if f.w != r.bw || f.h != r.bh {
+		f.unmap()
+		free(&f.staging[0])
+		free(&f.staging[1])
+		f.w, f.h = r.bw, r.bh
+		f.last = -1
+	}
+	i := (f.last + 1) % len(f.staging)
+	if f.mappedIdx == i {
+		f.unmap()
+	}
+	if f.staging[i] == 0 {
 		const usageStaging, cpuAccessRead = 3, 0x20000
 		desc := texture2DDesc{Width: uint32(r.bw), Height: uint32(r.bh), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm,
 			SampleCount: 1, Usage: usageStaging, CPUAccessFlags: cpuAccessRead}
-		if hr := call(r.device, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&f.staging))); failed(hr) {
+		if hr := call(r.device, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&f.staging[i]))); failed(hr) {
 			return fmt.Errorf("d3d11: no staging texture: %#x", uint32(hr))
 		}
-		f.w, f.h = r.bw, r.bh
 	}
 	var back uintptr
 	if hr := call(r.swapChain, scGetBuffer, 0, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&back))); failed(hr) {
@@ -226,33 +252,76 @@ func (f *Frames) Draw(s *scene.Scene) error {
 	}
 	defer free(&back)
 	const ctxCopyResource = 47
-	call(r.ctx, ctxCopyResource, f.staging, back)
+	call(r.ctx, ctxCopyResource, f.staging[i], back)
 	call(r.ctx, ctxFlush)
+	f.last = i
 	return nil
+}
+
+// Pixels waits for the frame Draw drew last and returns a direct view of its
+// mapped staging texture (zero-copy when RowPitch == 4×w), valid until the
+// second subsequent Draw reuses that slot.
+func (f *Frames) Pixels(w, h int) ([]byte, error) { return f.pixelsAt(f.last, w, h) }
+
+// PixelsPrev waits for the frame before the one Draw drew last and returns a
+// direct view of its mapped staging texture, letting a caller submit frame i
+// before reading frame i-1.
+func (f *Frames) PixelsPrev(w, h int) ([]byte, error) {
+	if f.last < 0 {
+		return nil, errors.New("d3d11: no frame to read")
+	}
+	return f.pixelsAt((f.last+1)%len(f.staging), w, h)
+}
+
+func (f *Frames) pixelsAt(i, w, h int) ([]byte, error) {
+	if i < 0 || i >= len(f.staging) || f.staging[i] == 0 || w <= 0 || h <= 0 || w > f.w || h > f.h {
+		return nil, errors.New("d3d11: no frame to read")
+	}
+	if f.mappedIdx != i {
+		f.unmap()
+		const mapRead = 1
+		var m mapped
+		if hr := call(f.r.ctx, ctxMap, f.staging[i], 0, mapRead, 0, uintptr(unsafe.Pointer(&m))); failed(hr) {
+			return nil, fmt.Errorf("d3d11: cannot map: %#x", uint32(hr))
+		}
+		f.mappedIdx, f.mappedData, f.mappedRow = i, m.Data, m.RowPitch
+	}
+	rowBytes := w * 4
+	n := rowBytes * h
+	if int(f.mappedRow) == rowBytes {
+		return unsafe.Slice((*byte)(ptr(f.mappedData)), n), nil
+	}
+	if len(f.scratch) < n {
+		f.scratch = make([]byte, n)
+	}
+	for y := range h {
+		copy(f.scratch[y*rowBytes:(y+1)*rowBytes], unsafe.Slice((*byte)(ptr(f.mappedData+uintptr(y)*uintptr(f.mappedRow))), rowBytes))
+	}
+	f.unmap()
+	return f.scratch[:n], nil
 }
 
 // Read copies the pixels of the frame Draw drew last, w×h, into dst:
 // premultiplied BGRA rows from the top, 4×w bytes each. It waits for the
 // GPU to finish the frame.
 func (f *Frames) Read(dst []byte, w, h int) error {
-	if f.staging == 0 || w > f.w || h > f.h || len(dst) < 4*w*h {
+	if w <= 0 || h <= 0 || len(dst) < 4*w*h {
 		return errors.New("d3d11: no frame to read, or too small a buffer")
 	}
-	const mapRead = 1
-	var m mapped
-	if hr := call(f.r.ctx, ctxMap, f.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&m))); failed(hr) {
-		return fmt.Errorf("d3d11: cannot map: %#x", uint32(hr))
+	pix, err := f.Pixels(w, h)
+	if err != nil {
+		return err
 	}
-	defer call(f.r.ctx, ctxUnmap, f.staging, 0)
-	for y := range h {
-		copy(dst[y*w*4:(y+1)*w*4], unsafe.Slice((*byte)(ptr(m.Data+uintptr(y)*uintptr(m.RowPitch))), w*4))
-	}
+	copy(dst[:len(pix)], pix)
+	f.unmap()
 	return nil
 }
 
 // Release frees what the Frames hold.
 func (f *Frames) Release() {
-	free(&f.staging)
+	f.unmap()
+	free(&f.staging[0])
+	free(&f.staging[1])
 	f.r.Release()
 	destroyWindow(f.hwnd)
 }
