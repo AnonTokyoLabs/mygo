@@ -317,6 +317,75 @@ func (f *Frames) Read(dst []byte, w, h int) error {
 	return nil
 }
 
+// Device returns the ID3D11Device* and ID3D11DeviceContext* owned by Frames,
+// for zero-copy GPU encoders (such as NVENC DirectX interop) sharing the same
+// device.
+func (f *Frames) Device() (device, ctx uintptr) {
+	return f.r.device, f.r.ctx
+}
+
+// ReleaseCOM releases a COM interface pointer and zeroes it.
+func ReleaseCOM(p *uintptr) { free(p) }
+
+// CopyTarget performs a GPU-only VRAM-to-VRAM CopyResource from srcTex to dstTex.
+func (f *Frames) CopyTarget(dstTex, srcTex uintptr) {
+	const ctxCopyResource = 47
+	call(f.r.ctx, ctxCopyResource, dstTex, srcTex)
+}
+
+// CreateTarget allocates a w×h B8G8R8A8_UNORM D3D11 Texture2D usable as both
+// render target and shader resource / GPU encoder input, along with its
+// ID3D11RenderTargetView.
+func (f *Frames) CreateTarget(w, h int) (tex, rtv uintptr, err error) {
+	desc := texture2DDesc{
+		Width: uint32(w), Height: uint32(h),
+		MipLevels: 1, ArraySize: 1,
+		Format: formatB8G8R8A8Unorm, SampleCount: 1,
+		Usage:     usageDefault,
+		BindFlags: bindRenderTarget | bindShaderResource,
+	}
+	if hr := call(f.r.device, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex))); failed(hr) {
+		return 0, 0, fmt.Errorf("d3d11: cannot create %dx%d target texture: %#x", w, h, uint32(hr))
+	}
+	if hr := call(f.r.device, devCreateRenderTargetView, tex, 0, uintptr(unsafe.Pointer(&rtv))); failed(hr) {
+		free(&tex)
+		return 0, 0, fmt.Errorf("d3d11: cannot create target RTV: %#x", uint32(hr))
+	}
+	return tex, rtv, nil
+}
+
+// DrawTarget draws s directly into the caller's render target view rtv on the
+// GPU without touching a swap chain or staging texture, unbinds the render
+// target so an external GPU encoder can safely read the backing texture, and
+// flushes the immediate context.
+func (f *Frames) DrawTarget(s *scene.Scene, rtv uintptr) error {
+	r := f.r
+	defer r.releaseShared()
+	r.frame++
+	r.used = 0
+	if err := r.syncAtlas(&r.mask, s.MaskAtlas, formatR8Unorm); err != nil {
+		return err
+	}
+	if err := r.syncAtlas(&r.color, s.ColorAtlas, formatR8G8B8A8Unorm); err != nil {
+		return err
+	}
+	r.atlases = [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas}
+	if err := r.drawCanvases(s); err != nil {
+		return err
+	}
+	if err := r.drawScene(s, &r.b, rtv); err != nil {
+		return err
+	}
+	var noRTV uintptr
+	call(r.ctx, ctxOMSetRenderTargets, 0, uintptr(unsafe.Pointer(&noRTV)), 0)
+	if r.frame-r.swept >= sweepEvery {
+		r.swept = r.frame
+		r.sweep()
+	}
+	call(r.ctx, ctxFlush)
+	return nil
+}
+
 // Release frees what the Frames hold.
 func (f *Frames) Release() {
 	f.unmap()

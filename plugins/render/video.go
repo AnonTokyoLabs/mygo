@@ -89,8 +89,10 @@ type videoSpec struct {
 	nv12                  bool
 	// sound is the sound track, interleaved stereo at 48 kHz, nil for
 	// none.
-	sound  []int16
-	ffmpeg string
+	sound           []int16
+	ffmpeg          string
+	ctx             context.Context
+	explicitBitrate bool
 }
 
 // Video renders the composition into a video file at path: an MP4 (.mp4,
@@ -102,7 +104,11 @@ func Video(ctx context.Context, comp Composition, path string, o Options) error 
 	if err := comp.validate(); err != nil {
 		return err
 	}
-	spec := videoSpec{w: comp.Width, h: comp.Height, codec: o.Codec, bitrate: o.Bitrate, audioBitrate: o.AudioBitrate, ffmpeg: o.FFmpeg}
+	spec := videoSpec{
+		w: comp.Width, h: comp.Height,
+		codec: o.Codec, bitrate: o.Bitrate, audioBitrate: o.AudioBitrate,
+		ffmpeg: o.FFmpeg, ctx: ctx, explicitBitrate: o.Bitrate > 0,
+	}
 	spec.num, spec.den = comp.rate()
 	switch ext := strings.ToLower(filepath.Ext(path)); ext {
 	case ".mp4", ".m4v":
@@ -166,6 +172,10 @@ func Video(ctx context.Context, comp Composition, path string, o Options) error 
 				}
 			}
 			return newFFmpegSink(ctx, spec)
+		}
+		if samples, _ := comp.MotionBlur.shutter(); samples > 1 {
+			// Motion blur averages samples in memory and writes via frame(), not scene().
+			d = nil
 		}
 		return newVideoSink(spec, d)
 	})

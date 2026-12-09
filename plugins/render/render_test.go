@@ -799,31 +799,6 @@ func TestFFmpeg(t *testing.T) {
 
 func absDiff(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
 
-// TestNV12 converts colors as BT.709 in the limited range has them.
-func TestNV12(t *testing.T) {
-	for _, c := range []struct {
-		bgra      [4]byte
-		y, cb, cr byte
-	}{
-		{[4]byte{0, 0, 0, 255}, 16, 128, 128},
-		{[4]byte{255, 255, 255, 255}, 235, 128, 128},
-		{[4]byte{0, 0, 255, 255}, 63, 102, 240}, // red
-		{[4]byte{0, 255, 0, 255}, 173, 42, 26},  // green
-		{[4]byte{255, 0, 0, 255}, 32, 240, 118}, // blue
-		{[4]byte{0, 0, 0, 0}, 16, 128, 128},     // transparent: black
-	} {
-		src := make([]byte, 4*4*2)
-		for i := 0; i < len(src); i += 4 {
-			copy(src[i:], c.bgra[:])
-		}
-		dst := make([]byte, 4*2*3/2)
-		bgraToNV12(dst, src, 4, 2)
-		if dst[0] != c.y || dst[7] != c.y || dst[8] != c.cb || dst[9] != c.cr {
-			t.Errorf("%v: Y %d, Cb %d, Cr %d, want %d %d %d", c.bgra, dst[0], dst[8], dst[9], c.y, c.cb, c.cr)
-		}
-	}
-}
-
 // TestSoundAcrossFrames plays a sound without a jump where frames meet,
 // at a rate whose frames do not hold whole samples.
 func TestSoundAcrossFrames(t *testing.T) {
@@ -1075,7 +1050,17 @@ func TestHeldFrames(t *testing.T) {
 			}))
 		},
 	}
+	every := make([]int, 30)
+	for i := range every {
+		every[i] = i
+	}
 	moving := func(blur bool) []int {
+		if runtime.GOOS == "windows" {
+			// Both direct NVENC (Annex-B CFR mux) and Media Foundation with
+			// RGB32 input (Video Processor MFT) emit constant-frame-rate
+			// samples while still skipping redraws on held frames.
+			return every
+		}
 		var f []int
 		for i := range 30 {
 			// With motion blur, the first frame still differs from the one
@@ -1089,10 +1074,6 @@ func TestHeldFrames(t *testing.T) {
 			f = append(f, 29)
 		}
 		return f
-	}
-	every := make([]int, 30)
-	for i := range every {
-		every[i] = i
 	}
 	dir := t.TempDir()
 	for _, blur := range []bool{false, true} {

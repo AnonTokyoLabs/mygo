@@ -5,6 +5,7 @@ package render
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -73,9 +74,9 @@ var (
 
 	mfMediaTypeVideo  = mfGUID(0x73646976) // 'vids'
 	mfMediaTypeAudio  = mfGUID(0x73647561) // 'auds'
-	mfVideoFormatH264 = mfGUID(0x34363248) // 'H264'
-	mfVideoFormatHEVC = mfGUID(0x43564548) // 'HEVC'
-	mfVideoFormatNV12 = mfGUID(0x3231564e) // 'NV12'
+	mfVideoFormatH264  = mfGUID(0x34363248) // 'H264'
+	mfVideoFormatHEVC  = mfGUID(0x43564548) // 'HEVC'
+	mfVideoFormatRGB32 = mfGUID(22)         // D3DFMT_X8R8G8B8 (BGRA)
 	mfAudioFormatAAC  = mfGUID(0x1610)     // WAVE_FORMAT_MPEG_HEAAC
 	mfAudioFormatPCM  = mfGUID(1)
 )
@@ -204,7 +205,12 @@ type mfSink struct {
 	hasSound     bool
 }
 
-func newVideoSink(spec videoSpec, _ drawer) (sink, error) {
+func newVideoSink(spec videoSpec, d drawer) (sink, error) {
+	if os.Getenv("MYGO_DISABLE_NVENC") != "1" {
+		if nv, err := newNVEncSink(spec, d); err == nil {
+			return nv, nil
+		}
+	}
 	if spec.container != mp4 {
 		return nil, fmt.Errorf("render: %w: Media Foundation writes MP4 alone: encode a .mov or .webm with Options{Encoder: render.FFmpeg}", errors.ErrUnsupported)
 	}
@@ -273,16 +279,19 @@ func (s *mfSink) open() error {
 		}
 		return fmt.Errorf("render: Media Foundation has no %v encoder of %d×%d: %#x", sp.codec, sp.w, sp.h, uint32(hr))
 	}
-	// The frames come in NV12 of BT.709, converted in Go (bgraToNV12), as
-	// the encoder takes them: the sink writer's own conversion of RGB32
-	// takes BT.601's matrix.
-	in, err := mediaType(append(common,
-		attr{key: &mfMTSubtype, guid: &mfVideoFormatNV12},
-		attr{key: &mfMTDefaultStride, value: uint64(sp.w)},
+	// The frames come in RGB32 (top-down BGRA) so Media Foundation's video
+	// processor converts them directly without CPU-side NV12 conversion.
+	in, err := mediaType(
+		attr{key: &mfMTMajorType, guid: &mfMediaTypeVideo},
+		attr{key: &mfMTInterlaceMode, value: progressive},
+		attr{key: &mfMTFrameSize, value: size, wide: true},
+		attr{key: &mfMTPixelAspectRatio, value: 1<<32 | 1, wide: true},
+		attr{key: &mfMTSubtype, guid: &mfVideoFormatRGB32},
+		attr{key: &mfMTDefaultStride, value: uint64(sp.w * 4)},
 		attr{key: &mfMTVideoPrimaries, value: bt709Primaries},
 		attr{key: &mfMTTransferFunction, value: bt709Transfer},
 		attr{key: &mfMTYUVMatrix, value: bt709Matrix},
-		attr{key: &mfMTNominalRange, value: range16to235})...)
+		attr{key: &mfMTNominalRange, value: range16to235})
 	if err != nil {
 		return err
 	}
@@ -414,7 +423,7 @@ func (s *mfSink) time(n int64) int64 { return n * s.spec.den * 10_000_000 / s.sp
 
 func (s *mfSink) frame(_ int, pix []byte) error {
 	sp := s.spec
-	buf, err := newBuffer(sp.w*sp.h*3/2, func(b []byte) { bgraToNV12(b, pix, sp.w, sp.h) })
+	buf, err := newBuffer(sp.w*sp.h*4, func(b []byte) { copy(b, pix) })
 	if err != nil {
 		return err
 	}
