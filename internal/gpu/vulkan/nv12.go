@@ -81,6 +81,15 @@ func (d *device) nv12Pipes() (yPipe, uvPipe uintptr, err error) {
 // readBackNV12 converts src (BGRA) into yImg (R8) and uvImg (R8G8) on the GPU,
 // then copies the tightly packed NV12 planes into buf (Y at 0, UV at w*h).
 func (r *Renderer) readBackNV12(src, yImg, uvImg *vkImage, buf uintptr) error {
+	return r.readBackNV12Strided(src, yImg, uvImg, buf, 0, uint32(yImg.w*yImg.h), true)
+}
+
+// readBackNV12Strided converts src (BGRA) into BT.709 limited-range NV12 planes
+// and copies them into buf with row pitch (in bytes, 0 = tightly packed) and UV
+// plane byte offset uvOffset. When hostVisible is true, adds a transfer->host
+// barrier for CPU readback; otherwise leaves the buffer GPU-resident for DMA-BUF
+// consumers (synchronized via the slot fence).
+func (r *Renderer) readBackNV12Strided(src, yImg, uvImg *vkImage, buf uintptr, pitch, uvOffset uint32, hostVisible bool) error {
 	d := r.d
 	yPipe, uvPipe, err := d.nv12Pipes()
 	if err != nil {
@@ -113,16 +122,26 @@ func (r *Renderer) readBackNV12(src, yImg, uvImg *vkImage, buf uintptr) error {
 	drawPlane(uvImg, uvPipe)
 
 	r.barrier(yImg, layoutTransferSrc)
-	r.scratch.copy = bufferImageCopy{offset: 0, subresourceLayers: subresourceLayers{aspect: aspectColor, layers: 1},
-		imageExtent: extent3D{uint32(yImg.w), uint32(yImg.h), 1}}
+	r.scratch.copy = bufferImageCopy{
+		offset:            0,
+		rowLength:         pitch, // R8_UNORM: 1 byte/texel, so rowLength in texels == pitch in bytes
+		subresourceLayers: subresourceLayers{aspect: aspectColor, layers: 1},
+		imageExtent:       extent3D{uint32(yImg.w), uint32(yImg.h), 1},
+	}
 	call(vk.cmdCopyImageToBuffer, r.cb, yImg.img, layoutTransferSrc, buf, 1, uintptr(unsafe.Pointer(&r.scratch.copy)))
 
 	r.barrier(uvImg, layoutTransferSrc)
-	r.scratch.copy = bufferImageCopy{offset: uint64(yImg.w * yImg.h), subresourceLayers: subresourceLayers{aspect: aspectColor, layers: 1},
-		imageExtent: extent3D{uint32(uvImg.w), uint32(uvImg.h), 1}}
+	r.scratch.copy = bufferImageCopy{
+		offset:            uint64(uvOffset),
+		rowLength:         pitch / 2, // R8G8_UNORM: 2 bytes/texel, so rowLength in texels == pitch/2
+		subresourceLayers: subresourceLayers{aspect: aspectColor, layers: 1},
+		imageExtent:       extent3D{uint32(uvImg.w), uint32(uvImg.h), 1},
+	}
 	call(vk.cmdCopyImageToBuffer, r.cb, uvImg.img, layoutTransferSrc, buf, 1, uintptr(unsafe.Pointer(&r.scratch.copy)))
 
-	mb := memoryBarrier{sType: stMemoryBarrier, src: accessTransferWrite, dst: accessHostRead}
-	call(vk.cmdPipelineBarrier, r.cb, stageTransfer, stageHost, 0, 1, uintptr(unsafe.Pointer(&mb)), 0, 0, 0, 0)
+	if hostVisible {
+		mb := memoryBarrier{sType: stMemoryBarrier, src: accessTransferWrite, dst: accessHostRead}
+		call(vk.cmdPipelineBarrier, r.cb, stageTransfer, stageHost, 0, 1, uintptr(unsafe.Pointer(&mb)), 0, 0, 0, 0)
+	}
 	return nil
 }

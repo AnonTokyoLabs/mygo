@@ -4,6 +4,7 @@ package vulkan
 
 import (
 	"errors"
+	"syscall"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -285,6 +286,178 @@ func (f *Frames) Read(dst []byte) error { return f.o.Read(dst) }
 
 // SetNV12 enables GPU-side BGRA->NV12 conversion prior to host readback.
 func (f *Frames) SetNV12(on bool) bool { return f.o.SetNV12(on) }
+
+// DMABUFNV12 is a GPU-resident linear NV12 buffer exported as a Linux DMA-BUF
+// fd so hardware video encoders (e.g. VA-API) can encode directly from VRAM
+// with zero CPU readback or pipe copy.
+type DMABUFNV12 struct {
+	FD       int
+	Size     uint32
+	Width    int
+	Height   int
+	Pitch    uint32
+	UVOffset uint32
+	buf      uintptr
+	al       allocation
+	slot     int
+}
+
+// CanDMABUFNV12 reports whether the Vulkan device supports GPU BGRA->NV12
+// conversion into DMA-BUF exported memory.
+func (f *Frames) CanDMABUFNV12() bool {
+	r := f.o.r
+	return r != nil && !r.released && !r.Software() && !r.wide &&
+		f.w%2 == 0 && f.h%2 == 0 &&
+		r.d.dmabuf && r.d.vk.getMemoryFd != 0 && r.canNV12()
+}
+
+// NewDMABUFNV12 allocates a GPU-resident linear NV12 buffer with 256-byte
+// aligned row stride and exports it as a Linux DMA-BUF file descriptor.
+func (f *Frames) NewDMABUFNV12() (*DMABUFNV12, error) {
+	if !f.CanDMABUFNV12() {
+		return nil, errors.New("vulkan: DMA-BUF NV12 export unsupported")
+	}
+	r := f.o.r
+	d := r.d
+	pitch := uint32((f.w + 255) &^ 255)
+	alignedH := uint32((f.h + 15) &^ 15)
+	uvOff := pitch * alignedH
+	size := uint64(uvOff + pitch*(alignedH/2))
+
+	ext := externalMemoryImageCreateInfo{
+		sType:       stExternalMemoryBufferCreateInfo,
+		handleTypes: externalMemoryDmaBuf,
+	}
+	bci := bufferCreateInfo{
+		sType:   stBufferCreateInfo,
+		next:    unsafe.Pointer(&ext),
+		size:    size,
+		usage:   bufferUsageTransferDst | bufferUsageTransferSrc,
+		sharing: sharingExclusive,
+	}
+	var buf uintptr
+	if err := check("vkCreateBuffer", call(d.vk.createBuffer, d.dev, uintptr(unsafe.Pointer(&bci)), 0, uintptr(unsafe.Pointer(&buf)))); err != nil {
+		return nil, err
+	}
+	var req memoryRequirements
+	call(d.vk.getBufferMemoryRequirements, d.dev, buf, uintptr(unsafe.Pointer(&req)))
+	ded := memoryDedicatedAllocateInfo{sType: stMemoryDedicatedAllocateInfo, buffer: buf}
+	exp := exportMemoryAllocateInfo{
+		sType:       stExportMemoryAllocateInfo,
+		next:        unsafe.Pointer(&ded),
+		handleTypes: externalMemoryDmaBuf,
+	}
+	al, err := r.mem.alloc(req, memoryDeviceLocal, 0, true, unsafe.Pointer(&exp))
+	if err != nil {
+		call(d.vk.destroyBuffer, d.dev, buf, 0)
+		return nil, err
+	}
+	if err := check("vkBindBufferMemory", call(d.vk.bindBufferMemory, d.dev, buf, al.mem, 0)); err != nil {
+		call(d.vk.destroyBuffer, d.dev, buf, 0)
+		r.mem.free(al)
+		return nil, err
+	}
+	gi := memoryGetFdInfo{
+		sType:      stMemoryGetFdInfo,
+		memory:     al.mem,
+		handleType: externalMemoryDmaBuf,
+	}
+	var fd int32
+	if err := check("vkGetMemoryFdKHR", call(d.vk.getMemoryFd, d.dev, uintptr(unsafe.Pointer(&gi)), uintptr(unsafe.Pointer(&fd)))); err != nil {
+		call(d.vk.destroyBuffer, d.dev, buf, 0)
+		r.mem.free(al)
+		return nil, err
+	}
+	return &DMABUFNV12{
+		FD:       int(fd),
+		Size:     uint32(req.size),
+		Width:    f.w,
+		Height:   f.h,
+		Pitch:    pitch,
+		UVOffset: uvOff,
+		buf:      buf,
+		al:       al,
+		slot:     -1,
+	}, nil
+}
+
+// DrawToDMABUFNV12 renders s on the GPU, converts it to BT.709 limited-range
+// NV12, and writes it directly into dst in VRAM without waiting for completion.
+func (f *Frames) DrawToDMABUFNV12(s *scene.Scene, dst *DMABUFNV12) error {
+	if s.Width != f.w || s.Height != f.h {
+		return errors.New("vulkan: a frame of another size")
+	}
+	o := f.o
+	r := o.r
+	if r.released {
+		return errReleased
+	}
+	r.useFormat()
+	if o.target == nil || o.target.w != s.Width || o.target.h != s.Height || o.target.format != r.cur.format {
+		r.drop(o.target)
+		r.forgetFrames()
+		im, err := r.newImage(s.Width, s.Height, r.cur.format, imageUsageColor|imageUsageSampled|imageUsageTransferSrc)
+		if err != nil {
+			o.target = nil
+			return err
+		}
+		o.target = im
+	}
+	if o.nv12Y == nil || o.nv12Y.w != s.Width || o.nv12Y.h != s.Height {
+		r.drop(o.nv12Y)
+		r.drop(o.nv12UV)
+		o.nv12Y, o.nv12UV = nil, nil
+		yIm, err := r.newImage(s.Width, s.Height, formatR8Unorm, imageUsageColor|imageUsageTransferSrc)
+		if err != nil {
+			return err
+		}
+		uvIm, err := r.newImage(s.Width/2, s.Height/2, formatR8G8Unorm, imageUsageColor|imageUsageTransferSrc)
+		if err != nil {
+			r.destroyImage(yIm)
+			return err
+		}
+		o.nv12Y, o.nv12UV = yIm, uvIm
+	}
+	if err := r.drawFrame(s, nil, false, o.target, func() error {
+		return r.readBackNV12Strided(o.target, o.nv12Y, o.nv12UV, dst.buf, dst.Pitch, dst.UVOffset, false)
+	}); err != nil {
+		return err
+	}
+	dst.slot = r.inUse
+	r.sweepIfDue()
+	return nil
+}
+
+// WaitDMABUFNV12 waits only for the GPU command buffer that last wrote dst.
+func (f *Frames) WaitDMABUFNV12(dst *DMABUFNV12) error {
+	if f.o.r == nil || f.o.r.released {
+		return errReleased
+	}
+	if dst.slot < 0 {
+		return nil
+	}
+	return f.o.r.waitSlot(dst.slot)
+}
+
+// FreeDMABUFNV12 releases a DMA-BUF NV12 surface allocated by NewDMABUFNV12.
+func (f *Frames) FreeDMABUFNV12(dst *DMABUFNV12) {
+	if dst == nil {
+		return
+	}
+	if r := f.o.r; r != nil && !r.released {
+		r.waitAll()
+		if dst.buf != 0 {
+			call(r.d.vk.destroyBuffer, r.d.dev, dst.buf, 0)
+			dst.buf = 0
+		}
+		r.mem.free(dst.al)
+		dst.al = allocation{}
+	}
+	if dst.FD >= 0 {
+		_ = syscall.Close(dst.FD)
+		dst.FD = -1
+	}
+}
 
 // Release frees what the Frames hold.
 func (f *Frames) Release() { f.o.Release() }

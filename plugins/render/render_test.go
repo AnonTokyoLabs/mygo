@@ -1094,10 +1094,11 @@ func TestHeldFrames(t *testing.T) {
 				t.Fatal(err)
 			}
 			frames, length := mp4Frames(t, path, 30)
-			// Direct Windows NVENC writes CFR Annex-B samples on the single-worker
-			// non-blurred GPU path while still skipping redraws on held frames.
-			nvencCFR := runtime.GOOS == "windows" && !blur && c.name == "auto" && slices.Equal(frames, every)
-			if (!slices.Equal(frames, c.want) && !nvencCFR) || length != 30 {
+			// Direct zero-copy hardware encoders (Windows NVENC, Linux VA-API)
+			// write CFR Annex-B samples on the single-worker non-blurred GPU
+			// path while still skipping redraws on held frames.
+			directCFR := (runtime.GOOS == "windows" || runtime.GOOS == "linux") && !blur && c.name == "auto" && slices.Equal(frames, every)
+			if (!slices.Equal(frames, c.want) && !directCFR) || length != 30 {
 				t.Errorf("blur %v, %s: frames %v, %d frames long; want %v, 30", blur, c.name, frames, length, c.want)
 			}
 		}

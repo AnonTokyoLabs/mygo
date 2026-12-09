@@ -347,6 +347,7 @@ const (
 	stPhysicalDeviceImageFormatInfo2    = 1000059004
 	stPhysicalDeviceExternalImageFormat = 1000071000
 	stExternalImageFormatProperties     = 1000071001
+	stExternalMemoryBufferCreateInfo    = 1000072000
 	stExternalMemoryImageCreateInfo     = 1000072001
 	stExportMemoryAllocateInfo          = 1000072002
 	stRenderingInfo                     = 1000044000

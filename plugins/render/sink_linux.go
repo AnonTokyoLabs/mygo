@@ -5,6 +5,7 @@ package render
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -252,7 +253,12 @@ type gstSink struct {
 	stop    sync.Once
 }
 
-func newVideoSink(spec videoSpec, _ drawer) (sink, error) {
+func newVideoSink(spec videoSpec, d drawer) (sink, error) {
+	if os.Getenv("MYGO_DISABLE_VAAPI") != "1" {
+		if va, err := newVAAPISink(spec, d); err == nil {
+			return va, nil
+		}
+	}
 	if err := loadGStreamer(); err != nil {
 		return nil, err
 	}
