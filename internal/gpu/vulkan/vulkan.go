@@ -888,14 +888,11 @@ const (
 // noPartial draws every frame whole, for measurements that compare.
 var noPartial = os.Getenv("MYGO_PARTIAL") == "0"
 
-// beginRendering begins rendering into target, cleared to clearCol, or
-// keeping what it holds (load), with the frame's state.
-func (r *Renderer) beginRendering(target *vkImage, load bool, clearCol [4]float32, s *scene.Scene, d *drawState) {
+// beginRendering begins rendering into target using loadOp (loadOpClear,
+// loadOpLoad, or loadOpDontCare), with the frame's state.
+func (r *Renderer) beginRendering(target *vkImage, loadOp uint32, clearCol [4]float32, s *scene.Scene, d *drawState) {
 	r.scratch.color = renderingAttachmentInfo{sType: stRenderingAttachmentInfo, view: target.view, layout: layoutColor,
-		loadOp: loadOpClear, storeOp: storeOpStore, clear: clearCol}
-	if load {
-		r.scratch.color.loadOp = loadOpLoad
-	}
+		loadOp: loadOp, storeOp: storeOpStore, clear: clearCol}
 	r.scratch.rendering = renderingInfo{sType: stRenderingInfo, area: rect2D{w: uint32(target.w), h: uint32(target.h)}, layerCount: 1,
 		colorCount: 1, colors: unsafe.Pointer(&r.scratch.color)}
 	vk := &r.d.vk
@@ -972,13 +969,18 @@ func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part
 	r.barrier(target, layoutColor)
 	clearCol := s.Clear.Premul(1)
 	startBatch := 0
-	if part == nil && target.w == s.Width && target.h == s.Height {
+	loadOp := uint32(loadOpClear)
+	if part != nil {
+		loadOp = loadOpLoad
+	} else if target.w == s.Width && target.h == s.Height {
 		if fc, ok := fullClearColor(s, d); ok {
 			clearCol = fc
 			startBatch = 1
+		} else if r.fullOpaqueLinearGrad(s, d) {
+			loadOp = loadOpDontCare
 		}
 	}
-	r.beginRendering(target, part != nil, clearCol, s, d)
+	r.beginRendering(target, loadOp, clearCol, s, d)
 	whole := []gpu.Scissor{{Right: int32(s.Width), Bottom: int32(s.Height)}}
 	areas := whole
 	if part != nil {
@@ -1004,8 +1006,15 @@ func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part
 				return err
 			}
 			r.barrier(target, layoutColor)
-			r.beginRendering(target, true, clearCol, s, d)
+			r.beginRendering(target, loadOpLoad, clearCol, s, d)
 			st = passState{scissor: noScissor}
+		}
+		if push, rectSc, opaque, ok := r.fastLinearGrad(d, i); ok {
+			if err := r.drawFastLinearGrad(d, &st, sc.Intersect(rectSc), areas, &push, opaque); err != nil {
+				call(vk.cmdEndRendering, r.cb)
+				return err
+			}
+			continue
 		}
 		if want != st.pipe {
 			st.pipe = want

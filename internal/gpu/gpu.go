@@ -1368,6 +1368,24 @@ func (b *Builder) addInstances(op *scene.Op, fx *scene.EffectOp, cur *clip) {
 		batch.Count++
 	}
 	if batch.Count > 0 {
+		if !b.NoJoin {
+			if n := len(b.Batches); n > 0 {
+				last := &b.Batches[n-1]
+				if last.Shader != nil &&
+					last.Shader.InstanceCount() > 0 &&
+					last.Start+last.Count == batch.Start &&
+					last.Effect == batch.Effect &&
+					last.Scissor == batch.Scissor &&
+					last.ClipMask == batch.ClipMask &&
+					last.Textures == batch.Textures &&
+					last.Shader.Images == batch.Shader.Images &&
+					last.Backdrop == 0 &&
+					slices.Equal(last.Uniforms, batch.Uniforms) {
+					last.Count += batch.Count
+					return
+				}
+			}
+		}
 		b.Batches = append(b.Batches, batch)
 	}
 }

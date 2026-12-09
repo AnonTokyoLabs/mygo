@@ -80,9 +80,10 @@ type device struct {
 	sampler                     uintptr
 	setLayouts                  [3]uintptr
 	passSetLayout               uintptr
-	layout, passLayout          uintptr
+	layout, passLayout, gradLayout            uintptr
 	vs, fs, passVS, down, blur, nv12Y, nv12UV uintptr
 	nv12YPipe, nv12UVPipe                     uintptr
+	gradFS, gradOpaquePipe, gradBlendPipe     uintptr
 	cache                       uintptr
 	cacheLoaded, cacheSaveDirty bool
 
@@ -712,12 +713,12 @@ func (d *device) destroy() {
 		for _, p := range d.passPipes {
 			call(d.vk.destroyPipeline, d.dev, p, 0)
 		}
-		for _, p := range []uintptr{d.nv12YPipe, d.nv12UVPipe} {
+		for _, p := range []uintptr{d.nv12YPipe, d.nv12UVPipe, d.gradOpaquePipe, d.gradBlendPipe} {
 			if p != 0 {
 				call(d.vk.destroyPipeline, d.dev, p, 0)
 			}
 		}
-		for _, m := range []uintptr{d.vs, d.fs, d.passVS, d.down, d.blur, d.nv12Y, d.nv12UV} {
+		for _, m := range []uintptr{d.vs, d.fs, d.passVS, d.down, d.blur, d.nv12Y, d.nv12UV, d.gradFS} {
 			if m != 0 {
 				call(d.vk.destroyShaderModule, d.dev, m, 0)
 			}
@@ -725,7 +726,7 @@ func (d *device) destroy() {
 		if d.cache != 0 {
 			call(d.vk.destroyPipelineCache, d.dev, d.cache, 0)
 		}
-		for _, l := range []uintptr{d.layout, d.passLayout} {
+		for _, l := range []uintptr{d.layout, d.passLayout, d.gradLayout} {
 			if l != 0 {
 				call(d.vk.destroyPipelineLayout, d.dev, l, 0)
 			}
