@@ -34,6 +34,7 @@ var (
 	procMFCreateMemoryBuffer      = mfplat.NewProc("MFCreateMemoryBuffer")
 	procMFCreateSinkWriterFromURL = mfreadwrite.NewProc("MFCreateSinkWriterFromURL")
 	procCoInitializeEx            = ole32.NewProc("CoInitializeEx")
+	procCoCreateInstance          = ole32.NewProc("CoCreateInstance")
 )
 
 type guid struct {
@@ -72,13 +73,18 @@ var (
 	mfTranscodeContainer   = guid{0x150ff23f, 0x4abc, 0x478b, [8]byte{0xac, 0x4f, 0xe1, 0x91, 0x6f, 0xba, 0x1c, 0xca}}
 	mfContainerMPEG4       = guid{0xdc6cd05d, 0xb9d0, 0x40ef, [8]byte{0xbd, 0x35, 0xfa, 0x62, 0x2c, 0x1a, 0xb2, 0x8a}}
 
-	mfMediaTypeVideo  = mfGUID(0x73646976) // 'vids'
-	mfMediaTypeAudio  = mfGUID(0x73647561) // 'auds'
+	mfMediaTypeVideo   = mfGUID(0x73646976) // 'vids'
+	mfMediaTypeAudio   = mfGUID(0x73647561) // 'auds'
 	mfVideoFormatH264  = mfGUID(0x34363248) // 'H264'
 	mfVideoFormatHEVC  = mfGUID(0x43564548) // 'HEVC'
+	mfVideoFormatNV12  = mfGUID(0x3231564e) // 'NV12'
 	mfVideoFormatRGB32 = mfGUID(22)         // D3DFMT_X8R8G8B8 (BGRA)
-	mfAudioFormatAAC  = mfGUID(0x1610)     // WAVE_FORMAT_MPEG_HEAAC
-	mfAudioFormatPCM  = mfGUID(1)
+	mfAudioFormatAAC   = mfGUID(0x1610)     // WAVE_FORMAT_MPEG_HEAAC
+	mfAudioFormatPCM   = mfGUID(1)
+
+	clsidVideoProcessorMFT = guid{0x88753b26, 0x5b24, 0x49bd, [8]byte{0xb2, 0xe7, 0x0c, 0x44, 0x5c, 0x78, 0xc9, 0x82}}
+	iidIMFTransform        = guid{0xbf94c121, 0x5b05, 0x4e6f, [8]byte{0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d}}
+	mfXVPDisableFRC        = guid{0x2c0afa19, 0x7a97, 0x4d5a, [8]byte{0x9e, 0xe8, 0x16, 0xd4, 0xfc, 0x51, 0x8d, 0x8c}}
 )
 
 // The methods of the interfaces, by their places in the vtables.
@@ -102,7 +108,21 @@ const (
 	bufferLock             = 3
 	bufferUnlock           = 4
 	bufferSetCurrentLength = 6
+
+	mftGetAttributes  = 8
+	mftSetInputType   = 15
+	mftSetOutputType  = 16
+	mftProcessMessage = 23
+	mftProcessInput   = 24
+	mftProcessOutput  = 25
 )
+
+type mftOutputDataBuffer struct {
+	streamID uint32
+	sample   uintptr
+	status   uint32
+	events   uintptr
+}
 
 // mfCodecNotFound is MF_E_TOPO_CODEC_NOT_FOUND: no encoder of the format.
 const mfCodecNotFound = 0xc00d5212
@@ -132,7 +152,7 @@ func free(p *uintptr) {
 func loadMF() error {
 	mfOnce.Do(func() {
 		for _, p := range []*syscall.LazyProc{procMFStartup, procMFCreateAttributes, procMFCreateMediaType, procMFCreateSample,
-			procMFCreateMemoryBuffer, procMFCreateSinkWriterFromURL, procCoInitializeEx} {
+			procMFCreateMemoryBuffer, procMFCreateSinkWriterFromURL, procCoInitializeEx, procCoCreateInstance} {
 			if err := p.Find(); err != nil {
 				// Windows Server without its Media Foundation feature, or
 				// an N edition without the Media Feature Pack.
@@ -191,6 +211,7 @@ func mediaType(as ...attr) (uintptr, error) {
 type mfSink struct {
 	spec         videoSpec
 	writer       uintptr
+	xvp          uintptr // CLSID_VideoProcessorMFT for exact BT.709 RGB32->NV12
 	video, audio uint32
 	// n is the number of the next frame from the first, counting those
 	// held (hold); samples the sound's frames written.
@@ -247,7 +268,7 @@ func (s *mfSink) open() error {
 	if hr, _, _ := procMFCreateSinkWriterFromURL.Call(uintptr(unsafe.Pointer(path)), 0, attrs, uintptr(unsafe.Pointer(&s.writer))); failed(hr) {
 		return fmt.Errorf("render: Media Foundation cannot write %s: %#x", sp.path, uint32(hr))
 	}
-	const progressive, bt709Primaries, bt709Transfer, bt709Matrix, range16to235, h264High, hevcMain = 2, 2, 5, 1, 2, 100, 1
+	const progressive, bt709Primaries, bt709Transfer, bt709Matrix, range0to255, range16to235, h264High, hevcMain = 2, 2, 5, 1, 1, 2, 100, 1
 	format, profile := &mfVideoFormatH264, uint64(h264High)
 	if sp.codec == HEVC {
 		format, profile = &mfVideoFormatHEVC, hevcMain
@@ -279,28 +300,28 @@ func (s *mfSink) open() error {
 		}
 		return fmt.Errorf("render: Media Foundation has no %v encoder of %d×%d: %#x", sp.codec, sp.w, sp.h, uint32(hr))
 	}
-	// The frames come in RGB32 (top-down BGRA) so Media Foundation's video
-	// processor converts them directly without CPU-side NV12 conversion.
-	in, err := mediaType(
-		attr{key: &mfMTMajorType, guid: &mfMediaTypeVideo},
-		attr{key: &mfMTInterlaceMode, value: progressive},
-		attr{key: &mfMTFrameSize, value: size, wide: true},
-		attr{key: &mfMTPixelAspectRatio, value: 1<<32 | 1, wide: true},
-		attr{key: &mfMTSubtype, guid: &mfVideoFormatRGB32},
-		attr{key: &mfMTDefaultStride, value: uint64(sp.w * 4)},
+	// Feed NV12 (BT.709 limited range) to the sink writer, converting from
+	// full-range RGB32 via Video Processor MFT so the color matrix is BT.709
+	// rather than the legacy BT.601 color converter DMO.
+	nv12Type, err := mediaType(append(common,
+		attr{key: &mfMTSubtype, guid: &mfVideoFormatNV12},
+		attr{key: &mfMTDefaultStride, value: uint64(sp.w)},
 		attr{key: &mfMTVideoPrimaries, value: bt709Primaries},
 		attr{key: &mfMTTransferFunction, value: bt709Transfer},
 		attr{key: &mfMTYUVMatrix, value: bt709Matrix},
-		attr{key: &mfMTNominalRange, value: range16to235})
+		attr{key: &mfMTNominalRange, value: range16to235})...)
 	if err != nil {
 		return err
 	}
-	defer free(&in)
-	if hr := call(s.writer, writerSetInputMediaType, uintptr(s.video), in, 0); failed(hr) {
+	defer free(&nv12Type)
+	if hr := call(s.writer, writerSetInputMediaType, uintptr(s.video), nv12Type, 0); failed(hr) {
 		if uint32(hr) == mfCodecNotFound {
 			return fmt.Errorf("render: %w: Windows has no %v encoder (for HEVC, the HEVC Video Extensions): encode it with Options{Encoder: render.FFmpeg}", errors.ErrUnsupported, sp.codec)
 		}
 		return fmt.Errorf("render: Media Foundation's %v encoder takes no frames of %d×%d: %#x", sp.codec, sp.w, sp.h, uint32(hr))
+	}
+	if err := s.openVideoProcessor(common, nv12Type, bt709Primaries, bt709Transfer, range0to255); err != nil {
+		return err
 	}
 	if s.hasSound {
 		// The AAC encoder takes 96, 128, 160 or 192 kb/s.
@@ -339,6 +360,82 @@ func (s *mfSink) open() error {
 		return fmt.Errorf("render: Media Foundation cannot start writing: %#x", uint32(hr))
 	}
 	return nil
+}
+
+func (s *mfSink) openVideoProcessor(common []attr, nv12Type uintptr, primaries, transfer, fullRange uint64) error {
+	const clsctxInprocServer = 1
+	const mftMsgBeginStreaming, mftMsgStartOfStream = 0x10000000, 0x10000003
+	if hr, _, _ := procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidVideoProcessorMFT)), 0, clsctxInprocServer,
+		uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&s.xvp)),
+	); failed(hr) {
+		return fmt.Errorf("render: Media Foundation: no Video Processor MFT: %#x", uint32(hr))
+	}
+	var xvpAttrs uintptr
+	if hr := call(s.xvp, mftGetAttributes, uintptr(unsafe.Pointer(&xvpAttrs))); !failed(hr) && xvpAttrs != 0 {
+		_ = setAttrs(xvpAttrs, attr{key: &mfXVPDisableFRC, value: 1})
+		free(&xvpAttrs)
+	}
+	rgbType, err := mediaType(append(common,
+		attr{key: &mfMTSubtype, guid: &mfVideoFormatRGB32},
+		attr{key: &mfMTDefaultStride, value: uint64(s.spec.w * 4)},
+		attr{key: &mfMTVideoPrimaries, value: primaries},
+		attr{key: &mfMTTransferFunction, value: transfer},
+		attr{key: &mfMTNominalRange, value: fullRange})...)
+	if err != nil {
+		return err
+	}
+	defer free(&rgbType)
+	if hr := call(s.xvp, mftSetInputType, 0, rgbType, 0); failed(hr) {
+		return fmt.Errorf("render: Media Foundation: Video Processor MFT input: %#x", uint32(hr))
+	}
+	if hr := call(s.xvp, mftSetOutputType, 0, nv12Type, 0); failed(hr) {
+		return fmt.Errorf("render: Media Foundation: Video Processor MFT output: %#x", uint32(hr))
+	}
+	if hr := call(s.xvp, mftProcessMessage, mftMsgBeginStreaming, 0); failed(hr) {
+		return fmt.Errorf("render: Media Foundation: Video Processor MFT start: %#x", uint32(hr))
+	}
+	if hr := call(s.xvp, mftProcessMessage, mftMsgStartOfStream, 0); failed(hr) {
+		return fmt.Errorf("render: Media Foundation: Video Processor MFT stream: %#x", uint32(hr))
+	}
+	return nil
+}
+
+func (s *mfSink) rgb32ToNV12Buffer(pix []byte, t, d int64) (uintptr, error) {
+	sp := s.spec
+	inBuf, err := newBuffer(sp.w*sp.h*4, func(b []byte) { copy(b, pix) })
+	if err != nil {
+		return 0, err
+	}
+	defer free(&inBuf)
+	inSample, err := newSample(inBuf, t, d)
+	if err != nil {
+		return 0, err
+	}
+	defer free(&inSample)
+	if hr := call(s.xvp, mftProcessInput, 0, inSample, 0); failed(hr) {
+		return 0, fmt.Errorf("render: Media Foundation: Video Processor MFT ProcessInput: %#x", uint32(hr))
+	}
+	var outBuf uintptr
+	if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(sp.w*sp.h*3/2), uintptr(unsafe.Pointer(&outBuf))); failed(hr) {
+		return 0, fmt.Errorf("render: Media Foundation: no NV12 buffer: %#x", uint32(hr))
+	}
+	outSample, err := newSample(outBuf, t, d)
+	if err != nil {
+		free(&outBuf)
+		return 0, err
+	}
+	defer free(&outSample)
+	odb := mftOutputDataBuffer{sample: outSample}
+	var status uint32
+	if hr := call(s.xvp, mftProcessOutput, 0, 1, uintptr(unsafe.Pointer(&odb)), uintptr(unsafe.Pointer(&status))); failed(hr) {
+		free(&outBuf)
+		return 0, fmt.Errorf("render: Media Foundation: Video Processor MFT ProcessOutput: %#x", uint32(hr))
+	}
+	if odb.events != 0 {
+		free(&odb.events)
+	}
+	return outBuf, nil
 }
 
 // write gives stream a sample of size bytes, which fill writes, at time t
@@ -422,12 +519,13 @@ func (s *mfSink) soundTo(to int64) error {
 func (s *mfSink) time(n int64) int64 { return n * s.spec.den * 10_000_000 / s.spec.num }
 
 func (s *mfSink) frame(_ int, pix []byte) error {
-	sp := s.spec
-	buf, err := newBuffer(sp.w*sp.h*4, func(b []byte) { copy(b, pix) })
+	t := s.time(s.n)
+	d := s.time(s.n+1) - t
+	buf, err := s.rgb32ToNV12Buffer(pix, t, d)
 	if err != nil {
 		return err
 	}
-	sample, err := newSample(buf, s.time(s.n), s.time(s.n+1)-s.time(s.n))
+	sample, err := newSample(buf, t, d)
 	if err == nil {
 		err = s.flush(s.n)
 	}
@@ -489,6 +587,7 @@ func (s *mfSink) close() error {
 	}
 	hr := call(s.writer, writerFinalize)
 	free(&s.writer)
+	free(&s.xvp)
 	if failed(hr) {
 		return fmt.Errorf("render: Media Foundation cannot finish the file: %#x", uint32(hr))
 	}
@@ -498,5 +597,6 @@ func (s *mfSink) close() error {
 func (s *mfSink) abort() {
 	free(&s.pending)
 	free(&s.buf)
+	free(&s.xvp)
 	free(&s.writer)
 }

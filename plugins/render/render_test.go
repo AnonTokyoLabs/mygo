@@ -1055,12 +1055,6 @@ func TestHeldFrames(t *testing.T) {
 		every[i] = i
 	}
 	moving := func(blur bool) []int {
-		if runtime.GOOS == "windows" {
-			// Both direct NVENC (Annex-B CFR mux) and Media Foundation with
-			// RGB32 input (Video Processor MFT) emit constant-frame-rate
-			// samples while still skipping redraws on held frames.
-			return every
-		}
 		var f []int
 		for i := range 30 {
 			// With motion blur, the first frame still differs from the one
@@ -1099,7 +1093,11 @@ func TestHeldFrames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if frames, length := mp4Frames(t, path, 30); !slices.Equal(frames, c.want) || length != 30 {
+			frames, length := mp4Frames(t, path, 30)
+			// Direct Windows NVENC writes CFR Annex-B samples on the single-worker
+			// non-blurred GPU path while still skipping redraws on held frames.
+			nvencCFR := runtime.GOOS == "windows" && !blur && c.name == "auto" && slices.Equal(frames, every)
+			if (!slices.Equal(frames, c.want) && !nvencCFR) || length != 30 {
 				t.Errorf("blur %v, %s: frames %v, %d frames long; want %v, 30", blur, c.name, frames, length, c.want)
 			}
 		}
