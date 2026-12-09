@@ -287,6 +287,15 @@ func (f *Frames) Read(dst []byte) error { return f.o.Read(dst) }
 // SetNV12 enables GPU-side BGRA->NV12 conversion prior to host readback.
 func (f *Frames) SetNV12(on bool) bool { return f.o.SetNV12(on) }
 
+// SetSweep overrides how often Frames sweeps unused GPU images and canvases
+// (every frames) and how many frames an unused image stays cached (keep).
+// Zero leaves each parameter at the default.
+func (f *Frames) SetSweep(every, keep uint64) {
+	if f != nil && f.o != nil && f.o.r != nil {
+		f.o.r.setSweep(every, keep)
+	}
+}
+
 // DMABUFNV12 is a GPU-resident linear NV12 buffer exported as a Linux DMA-BUF
 // fd so hardware video encoders (e.g. VA-API) can encode directly from VRAM
 // with zero CPU readback or pipe copy.

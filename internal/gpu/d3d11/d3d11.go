@@ -411,9 +411,11 @@ type Renderer struct {
 
 	mask, color texture
 	images      map[uint64]*texture
-	video       videoState
-	frame       uint64
-	swept       uint64 // the frame of the last sweep
+	video         videoState
+	frame         uint64
+	swept         uint64 // the frame of the last sweep
+	sweepInterval uint64 // frames between sweeps; 0 uses sweepEvery
+	sweepMaxAge   uint64 // frames an unused image stays cached; 0 uses sweepKeep
 	// canvases are the textures canvases are drawn into, and drawing the
 	// render target drawn into now: the back buffer's, or a canvas's.
 	canvases map[uint64]*canvasTexture
@@ -2016,7 +2018,7 @@ func (r *Renderer) show(sync uintptr) error {
 		// present uncapped again (uncapped.go).
 		r.gaveUp = false
 	}
-	if r.frame-r.swept >= sweepEvery {
+	if r.sweepDue() {
 		r.swept = r.frame
 		r.sweep()
 		switch {
@@ -2092,12 +2094,43 @@ func (r *Renderer) FrameInfo() string {
 	return info
 }
 
-// sweepEvery is how many frames go by between sweeps. show sweeps once
-// that many went by since the last sweep, rather than at each multiple of
-// it: frames that change nothing count too and present nothing, so an
-// animation that changes every other frame could present none of the
-// multiples, and never sweep.
-const sweepEvery = 120
+// sweepEvery is how many frames go by between sweeps by default, and
+// sweepKeep is how many frames an unused image stays cached by default.
+// show sweeps once enough frames went by since the last sweep, rather than
+// at each multiple of it: frames that change nothing count too and present
+// nothing, so an animation that changes every other frame could present none
+// of the multiples, and never sweep.
+const (
+	sweepEvery = 120
+	sweepKeep  = 240
+)
+
+func (r *Renderer) setSweep(every, keep uint64) {
+	r.sweepInterval = every
+	r.sweepMaxAge = keep
+}
+
+func (r *Renderer) sweepDue() bool {
+	every := r.sweepInterval
+	if every == 0 {
+		every = sweepEvery
+	}
+	return r.frame-r.swept >= every
+}
+
+func (r *Renderer) sweepIfDue() {
+	if r.sweepDue() {
+		r.swept = r.frame
+		r.sweep()
+	}
+}
+
+func (r *Renderer) imageKeep() uint64 {
+	if r.sweepMaxAge > 0 {
+		return r.sweepMaxAge
+	}
+	return sweepKeep
+}
 
 // TrimIdleImages releases textures of collected images once the window
 // stops drawing. It runs on the UI thread, like Render and Release.
@@ -2120,8 +2153,9 @@ func (r *Renderer) TrimIdleImages() {
 // sweep frees the textures of images no frame drew for a while, and
 // those of canvases gone, or transient and not drawn this frame.
 func (r *Renderer) sweep() {
+	keep := r.imageKeep()
 	for id, t := range r.images {
-		if r.frame-t.lastFrame > 240 {
+		if r.frame-t.lastFrame > keep {
 			freeTexture(t)
 			delete(r.images, id)
 		}

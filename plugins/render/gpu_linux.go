@@ -32,6 +32,7 @@ func newGPUDrawer(w, h int, required bool) (drawer, error) {
 		f.Release()
 		return nil, nil
 	}
+	f.SetSweep(offscreenSweepEvery, offscreenSweepKeep)
 	return &vkDrawer{f: f, w: w, h: h}, nil
 }
 

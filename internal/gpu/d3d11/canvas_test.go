@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+	"bytes"
 	"runtime"
 	"testing"
 
@@ -124,5 +125,36 @@ func TestSweepBetweenUnchangedFrames(t *testing.T) {
 	}
 	if n := len(r.canvases); n > sweepEvery {
 		t.Errorf("%d canvas textures after %d frames drawn, want at most %d", n, 3*sweepEvery, sweepEvery)
+	}
+}
+
+func TestFramesSetSweep(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	f, err := NewFrames(64, 64)
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer f.Release()
+	f.SetSweep(1, 2)
+	for i := range 10 {
+		c := scene.NewCanvas(16, 16)
+		c.Transient = true
+		img := scene.NewImageRGBA(4, 4, bytes.Repeat([]byte{byte(i), 0, 0, 255}, 16))
+		s := &scene.Scene{
+			Width:    64,
+			Height:   64,
+			Canvases: []*scene.Image{c},
+			Ops:      []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 8, W: 16, H: 16}, Image: img, Src: scene.Rect{W: 4, H: 4}}},
+		}
+		if err := f.Draw(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(f.r.images); n > 3 {
+		t.Errorf("%d images kept with SetSweep(1, 2), want at most 3", n)
+	}
+	if n := len(f.r.canvases); n > 1 {
+		t.Errorf("%d transient canvases kept with SetSweep(1, 2), want at most 1", n)
 	}
 }

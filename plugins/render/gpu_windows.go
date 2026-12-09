@@ -27,6 +27,7 @@ func newGPUDrawer(w, h int, required bool) (drawer, error) {
 		f.Release()
 		return nil, nil
 	}
+	f.SetSweep(offscreenSweepEvery, offscreenSweepKeep)
 	return &d3dDrawer{f: f, gpu: f.Name(), w: w, h: h}, nil
 }
 

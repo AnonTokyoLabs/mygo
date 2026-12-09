@@ -191,6 +191,15 @@ func NewFrames(w, h int) (*Frames, error) {
 // rasterizer, for a system without a GPU.
 func (f *Frames) Software() bool { return f.r.warp }
 
+// SetSweep overrides how often Frames sweeps unused GPU images and canvases
+// (every frames) and how many frames an unused image stays cached (keep).
+// Zero leaves each parameter at the default.
+func (f *Frames) SetSweep(every, keep uint64) {
+	if f != nil && f.r != nil {
+		f.r.setSweep(every, keep)
+	}
+}
+
 // Name returns the description of the adapter, as "NVIDIA GeForce RTX 4070".
 func (f *Frames) Name() string {
 	var dxgiDev, adapter uintptr
@@ -253,6 +262,7 @@ func (f *Frames) Draw(s *scene.Scene) error {
 	defer free(&back)
 	const ctxCopyResource = 47
 	call(r.ctx, ctxCopyResource, f.staging[i], back)
+	r.sweepIfDue()
 	call(r.ctx, ctxFlush)
 	f.last = i
 	return nil
@@ -378,10 +388,7 @@ func (f *Frames) DrawTarget(s *scene.Scene, rtv uintptr) error {
 	}
 	var noRTV uintptr
 	call(r.ctx, ctxOMSetRenderTargets, 0, uintptr(unsafe.Pointer(&noRTV)), 0)
-	if r.frame-r.swept >= sweepEvery {
-		r.swept = r.frame
-		r.sweep()
-	}
+	r.sweepIfDue()
 	call(r.ctx, ctxFlush)
 	return nil
 }

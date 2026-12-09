@@ -50,6 +50,15 @@ func (f *Frames) Name() (name string) {
 	return name
 }
 
+// SetSweep overrides how often Frames sweeps unused GPU images and canvases
+// (every frames) and how many frames an unused image stays cached (keep).
+// Zero leaves each parameter at the default.
+func (f *Frames) SetSweep(every, keep uint64) {
+	if f != nil && f.r != nil {
+		f.r.setSweep(every, keep)
+	}
+}
+
 // Draw draws s into the Frames' own texture, after waiting for the frame
 // before, whose pixels the caller read. Read copies its pixels once Wait
 // returned.

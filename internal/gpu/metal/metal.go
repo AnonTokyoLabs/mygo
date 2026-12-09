@@ -487,9 +487,11 @@ type Renderer struct {
 	blurred  []texture
 	used     int
 	blurTmp  [2]texture
-	stopsTex id
-	frame    uint64
-	swept    uint64 // the frame of the last sweep
+	stopsTex      id
+	frame         uint64
+	swept         uint64 // the frame of the last sweep
+	sweepInterval uint64 // frames between sweeps; 0 uses sweepEvery
+	sweepMaxAge   uint64 // frames an unused image stays cached; 0 uses sweepKeep
 	// Command buffers retain every resource used by their frame slot.
 	inflight    [ringSize]id
 	slot, inUse int
@@ -2303,16 +2305,29 @@ func (r *Renderer) FrameInfo() string {
 	return info
 }
 
-// sweepEvery is how many frames go by between sweeps.
-const sweepEvery = 120
+// sweepEvery is how many frames go by between sweeps by default, and
+// sweepKeep is how many frames an unused image stays cached by default.
+const (
+	sweepEvery = 120
+	sweepKeep  = 240
+)
 
-// sweepIfDue sweeps once sweepEvery frames went by since the last sweep.
+func (r *Renderer) setSweep(every, keep uint64) {
+	r.sweepInterval = every
+	r.sweepMaxAge = keep
+}
+
+// sweepIfDue sweeps once enough frames went by since the last sweep.
 // Every frame presented calls it, whether render drew it at once or
 // finishPending once its drawable came: frames of an animation mostly
 // take the second way, and counting only the first, they swept seldom if
 // ever, while each frame's transient canvases piled up on the GPU.
 func (r *Renderer) sweepIfDue() {
-	if r.frame-r.swept >= sweepEvery {
+	every := r.sweepInterval
+	if every == 0 {
+		every = sweepEvery
+	}
+	if r.frame-r.swept >= every {
 		r.swept = r.frame
 		r.sweep()
 	}
@@ -2321,8 +2336,12 @@ func (r *Renderer) sweepIfDue() {
 // sweep frees the textures of images no frame drew for a while, and
 // those of canvases gone, or transient and not drawn this frame.
 func (r *Renderer) sweep() {
+	keep := r.sweepMaxAge
+	if keep == 0 {
+		keep = sweepKeep
+	}
 	for key, t := range r.images {
-		if r.frame-t.lastFrame > 240 {
+		if r.frame-t.lastFrame > keep {
 			r.dropTexture(t)
 			delete(r.images, key)
 		}

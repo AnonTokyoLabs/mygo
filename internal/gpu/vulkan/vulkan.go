@@ -181,10 +181,12 @@ type Renderer struct {
 	// buildErr is what went wrong in the builder's callbacks.
 	buildErr error
 
-	shaderBytes []byte
-	frame       uint64
-	swept       uint64
-	err         error
+	shaderBytes   []byte
+	frame         uint64
+	swept         uint64
+	sweepInterval uint64 // frames between sweeps; 0 uses sweepEvery
+	sweepMaxAge   uint64 // frames an unused image stays cached; 0 uses sweepKeep
+	err           error
 	// fallbacks counts the batches of the last frame drawn with the
 	// general pipeline as the specialized one was being made.
 	fallbacks int
@@ -1417,12 +1419,25 @@ func (r *Renderer) FrameInfo() string {
 	return info
 }
 
-// sweepEvery is how many frames go by between sweeps.
-const sweepEvery = 120
+// sweepEvery is how many frames go by between sweeps by default, and
+// sweepKeep is how many frames an unused image stays cached by default.
+const (
+	sweepEvery = 120
+	sweepKeep  = 240
+)
 
-// sweepIfDue sweeps once sweepEvery frames went by since the last sweep.
+func (r *Renderer) setSweep(every, keep uint64) {
+	r.sweepInterval = every
+	r.sweepMaxAge = keep
+}
+
+// sweepIfDue sweeps once enough frames went by since the last sweep.
 func (r *Renderer) sweepIfDue() {
-	if r.frame-r.swept >= sweepEvery {
+	every := r.sweepInterval
+	if every == 0 {
+		every = sweepEvery
+	}
+	if r.frame-r.swept >= every {
 		r.swept = r.frame
 		r.sweep()
 	}
@@ -1431,8 +1446,12 @@ func (r *Renderer) sweepIfDue() {
 // sweep frees the images of images no frame drew for a while, and those
 // of canvases gone, or transient and not drawn this frame.
 func (r *Renderer) sweep() {
+	keep := r.sweepMaxAge
+	if keep == 0 {
+		keep = sweepKeep
+	}
 	for key, t := range r.images {
-		if r.frame-t.lastFrame > 240 {
+		if r.frame-t.lastFrame > keep {
 			r.drop(t.im)
 			r.drop(t.chroma)
 			delete(r.images, key)
@@ -1444,6 +1463,9 @@ func (r *Renderer) sweep() {
 			t.b.Release()
 			delete(r.canvases, key)
 		}
+	}
+	if r.sweepInterval > 0 {
+		r.mem.trim()
 	}
 }
 

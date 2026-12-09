@@ -373,6 +373,32 @@ func TestOffscreenFreesImages(t *testing.T) {
 	}
 }
 
+func TestFramesSetSweep(t *testing.T) {
+	f, err := NewFrames(64, 64, true)
+	if err != nil {
+		t.Skip("no Vulkan:", err)
+	}
+	defer f.Release()
+	f.SetSweep(1, 2)
+	for i := range 10 {
+		c := scene.NewCanvas(16, 16)
+		c.Transient = true
+		s := gputest.OpaqueScene(64, 64)
+		s.Canvases = []*scene.Image{c}
+		img := scene.NewImageRGBA(4, 4, bytes.Repeat([]byte{byte(i), 0, 0, 255}, 16))
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 8, W: 16, H: 16}, Image: img, Src: scene.Rect{W: 4, H: 4}})
+		if err := f.Draw(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(f.o.r.images); n > 3 {
+		t.Errorf("%d images kept with SetSweep(1, 2), want at most 3", n)
+	}
+	if n := len(f.o.r.canvases); n > 1 {
+		t.Errorf("%d transient canvases kept with SetSweep(1, 2), want at most 1", n)
+	}
+}
+
 // TestOpaqueBeforeItsPipeline: the first frame of opaque cores waits for no
 // general pipeline writing them, the largest the driver compiles: it draws
 // them blended over, the same pixels, while that one is made.

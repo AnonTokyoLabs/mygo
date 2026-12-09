@@ -313,6 +313,15 @@ type sceneSink interface {
 	flush() error
 }
 
+const (
+	// Offline renders stream many unique frames, so sweeping unused GPU
+	// images and transient canvases every frame (with a 2-frame grace window
+	// for held or back-to-back frames) bounds VRAM tightly without affecting
+	// interactive desktop windows.
+	offscreenSweepEvery = 1
+	offscreenSweepKeep  = 2
+)
+
 // A drawer draws the frames on the GPU or the CPU.
 type drawer interface {
 	// submit starts drawing s; pixels waits for it and returns its

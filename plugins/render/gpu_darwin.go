@@ -21,6 +21,7 @@ func newGPUDrawer(w, h int, _ bool) (drawer, error) {
 	if err != nil {
 		return nil, err
 	}
+	f.SetSweep(offscreenSweepEvery, offscreenSweepKeep)
 	return &metalDrawer{f: f, gpu: f.Name(), w: w, h: h}, nil
 }
 

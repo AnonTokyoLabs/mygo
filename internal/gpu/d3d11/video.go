@@ -155,8 +155,9 @@ func (r *Renderer) releaseShared() {
 
 // sweepShared closes the shared textures no frame read for a while.
 func (r *Renderer) sweepShared(all bool) {
+	keep := r.imageKeep()
 	for key, t := range r.video.shared {
-		if all || r.frame-t.lastFrame > 240 {
+		if all || r.frame-t.lastFrame > keep {
 			free(&t.mutex)
 			free(&t.srv)
 			free(&t.tex)
