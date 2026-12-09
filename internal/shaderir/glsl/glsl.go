@@ -587,6 +587,12 @@ func (c *compileContext) block(p *shaderir.Program, topBlock, block *shaderir.Bl
 					// Floor the position so that a negative position is out of the texture.
 					return fmt.Sprintf("%s(%s, ivec2(floor(%s)), 0)", expr(&callee), args[0], args[1])
 				}
+				if callee.BuiltinFunc == shaderir.TexelSample {
+					if c.flipRows != "" && e.Exprs[1].Type == shaderir.TextureVariable {
+						return fmt.Sprintf("__texelSample(%s, %s, %s[%d])", args[0], args[1], c.flipRows, e.Exprs[1].Index)
+					}
+					return fmt.Sprintf("textureLod(%s, (%s) / vec2(textureSize(%s, 0)), 0.0)", args[0], args[1], args[0])
+				}
 				if callee.BuiltinFunc == shaderir.Min || callee.BuiltinFunc == shaderir.Max {
 					result := args[0]
 					for i := 1; i < len(args); i++ {

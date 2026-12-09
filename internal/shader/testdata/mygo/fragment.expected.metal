@@ -3,6 +3,7 @@
 using namespace metal;
 
 constexpr sampler __texelSampler(coord::pixel, filter::nearest, address::clamp_to_zero);
+constexpr sampler __linearSampler(coord::pixel, filter::linear, address::clamp_to_edge);
 
 template<typename T, typename U>
 T mod(T x, U y) {
@@ -59,22 +60,8 @@ float F4(constant Uniforms& uniforms, texture2d<float> T0, texture2d<float> T1, 
 
 float4 F12(constant Uniforms& uniforms, texture2d<float> T0, texture2d<float> T1, texture2d<float> T2, texture2d<float> T3, thread const array<float4, 5>& shaderInstance, float2 l0) {
 	float2 l1 = float2(0);
-	float2 l2 = float2(0);
-	float2 l3 = float2(0);
-	float2 l4 = float2(0);
-	float4 l5 = float4(0);
-	float4 l6 = float4(0);
-	float4 l7 = float4(0);
-	float4 l8 = float4(0);
-	l1 = (l0) - (5.0000000000e-01);
-	l2 = floor(l1);
-	l3 = (l1) - (l2);
-	l4 = ((uniforms.U0)[0]) - (1.0);
-	l5 = T0.sample(__texelSampler, floor(clamp(l2, float2(0.0), l4)));
-	l6 = T0.sample(__texelSampler, floor(clamp((l2) + (float2(1.0, 0.0)), float2(0.0), l4)));
-	l7 = T0.sample(__texelSampler, floor(clamp((l2) + (float2(0.0, 1.0)), float2(0.0), l4)));
-	l8 = T0.sample(__texelSampler, floor(clamp((l2) + (float2(1.0)), float2(0.0), l4)));
-	return mix(mix(l5, l6, (l3).x), mix(l7, l8, (l3).x), (l3).y);
+	l1 = max(((uniforms.U0)[0]) - (5.0000000000e-01), float2(5.0000000000e-01));
+	return T0.sample(__linearSampler, clamp(l0, float2(5.0000000000e-01), l1));
 }
 
 float4 F22(constant Uniforms& uniforms, texture2d<float> T0, texture2d<float> T1, texture2d<float> T2, texture2d<float> T3, thread const array<float4, 5>& shaderInstance, float4 l0, float2 l1) {

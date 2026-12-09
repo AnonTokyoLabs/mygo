@@ -149,6 +149,8 @@ func (c *compiler) builtin(fn *function, e *shaderir.Expr) operand {
 		return c.constBits(t, 1)
 	case shaderir.TexelAt:
 		return c.texelAt(t, args[0], args[1])
+	case shaderir.TexelSample:
+		return c.texelSample(t, args[0], args[1])
 	case shaderir.Min, shaderir.Max:
 		return c.fold(t, args, minMax(f, t.Scalar()))
 	case shaderir.Abs, shaderir.Sign:
@@ -358,6 +360,47 @@ func (c *compiler) texelAt(t shaderir.Type, tex, pos operand) operand {
 		px := img.At(int(x), int(y))
 		for k := range px {
 			s.r[o.off+k] = bits(px[k])
+		}
+	}}
+}
+
+// texelSample compiles bilinear sampling of an image at pixel position pos,
+// clamped to its edges.
+func (c *compiler) texelSample(t shaderir.Type, tex, pos operand) operand {
+	o := c.alloc(t)
+	return operand{off: o.off, t: t, run: func(s *state) {
+		eval(s, tex, pos)
+		clear(s.r[o.off : o.off+4])
+		i := int(s.r[tex.off])
+		if i >= len(s.in.Images) || s.in.Images[i] == nil {
+			return
+		}
+		img := s.in.Images[i]
+		w, h := img.Size()
+		if w <= 0 || h <= 0 {
+			return
+		}
+		qx := float64(f32(s.r[pos.off])) - 0.5
+		qy := float64(f32(s.r[pos.off+1])) - 0.5
+		fx, fy := math.Floor(qx), math.Floor(qy)
+		wx, wy := float32(qx-fx), float32(qy-fy)
+		clampI := func(v, hi int) int {
+			if v < 0 {
+				return 0
+			}
+			if v > hi {
+				return hi
+			}
+			return v
+		}
+		x0, x1 := clampI(int(fx), w-1), clampI(int(fx)+1, w-1)
+		y0, y1 := clampI(int(fy), h-1), clampI(int(fy)+1, h-1)
+		a, b := img.At(x0, y0), img.At(x1, y0)
+		c0, d := img.At(x0, y1), img.At(x1, y1)
+		for k := range 4 {
+			top := a[k] + (b[k]-a[k])*wx
+			bot := c0[k] + (d[k]-c0[k])*wx
+			s.r[o.off+k] = bits(top + (bot-top)*wy)
 		}
 	}}
 }

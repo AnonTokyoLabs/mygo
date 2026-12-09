@@ -63,8 +63,9 @@ const (
 	opVectorShuffle     = 79
 	opCompositeConst    = 80
 	opCompositeExtract  = 81
-	opTranspose         = 84
-	opImageFetch        = 95
+	opTranspose              = 84
+	opImageSampleExplicitLod = 88
+	opImageFetch             = 95
 	opImageWrite        = 99
 	opImage             = 100
 	opImageQuerySizeLod = 103

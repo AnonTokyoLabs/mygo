@@ -80,6 +80,7 @@ func Prelude() string {
 using namespace metal;
 
 constexpr sampler __texelSampler(coord::pixel, filter::nearest, address::clamp_to_zero);
+constexpr sampler __linearSampler(coord::pixel, filter::linear, address::clamp_to_edge);
 
 template<typename T, typename U>
 T mod(T x, U y) {
@@ -511,6 +512,9 @@ func (c *compileContext) block(p *shaderir.Program, topBlock, block *shaderir.Bl
 				// Floor the position so that a negative position is out of the texture.
 				// Without this, the nearest filter rounds the position to the nearest texel.
 				return fmt.Sprintf("%s.sample(__texelSampler, floor(%s))", args[0], strings.Join(args[1:], ", "))
+			}
+			if callee.Type == shaderir.BuiltinFuncExpr && callee.BuiltinFunc == shaderir.TexelSample {
+				return fmt.Sprintf("%s.sample(__linearSampler, %s)", args[0], strings.Join(args[1:], ", "))
 			}
 			if callee.Type == shaderir.BuiltinFuncExpr && (callee.BuiltinFunc == shaderir.Min || callee.BuiltinFunc == shaderir.Max) {
 				result := args[0]

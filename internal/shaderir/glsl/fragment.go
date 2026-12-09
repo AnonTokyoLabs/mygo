@@ -78,6 +78,13 @@ func Fragment(p *shaderir.Program, name string, o Options) string {
 		lines = append(lines, fmt.Sprintf("uniform ivec4 %s;", o.FlipRows), "",
 			"ivec2 flipRows(ivec2 p, int h) {",
 			"\treturn h > 0 ? ivec2(p.x, h - 1 - p.y) : p;",
+			"}",
+			"vec4 __texelSample(sampler2D t, vec2 p, int h) {",
+			"\tvec2 sz = vec2(textureSize(t, 0));",
+			"\tif (h > 0) {",
+			"\t\tp.y = float(h) - p.y;",
+			"\t}",
+			"\treturn textureLod(t, p / sz, 0.0);",
 			"}")
 	}
 	lines = append(lines, "")

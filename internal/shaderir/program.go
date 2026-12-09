@@ -334,6 +334,7 @@ const (
 	Fwidth      BuiltinFunc = "fwidth"
 	DiscardF    BuiltinFunc = "discard"
 	TexelAt     BuiltinFunc = "__texelAt"
+	TexelSample BuiltinFunc = "__texelSample"
 	FrontFacing BuiltinFunc = "frontfacing"
 )
 
@@ -397,6 +398,7 @@ func ParseBuiltinFunc(str string) (BuiltinFunc, bool) {
 		Fwidth,
 		DiscardF,
 		TexelAt,
+		TexelSample,
 		FrontFacing:
 		return BuiltinFunc(str), true
 	}

@@ -18,6 +18,13 @@ uniform ivec4 flipRowsOf;
 ivec2 flipRows(ivec2 p, int h) {
 	return h > 0 ? ivec2(p.x, h - 1 - p.y) : p;
 }
+vec4 __texelSample(sampler2D t, vec2 p, int h) {
+	vec2 sz = vec2(textureSize(t, 0));
+	if (h > 0) {
+		p.y = float(h) - p.y;
+	}
+	return textureLod(t, p / sz, 0.0);
+}
 
 uint F0(in uint l0);
 float F4(void);
@@ -38,22 +45,8 @@ float F4(void) {
 
 vec4 F12(in vec2 l0) {
 	vec2 l1 = vec2(0);
-	vec2 l2 = vec2(0);
-	vec2 l3 = vec2(0);
-	vec2 l4 = vec2(0);
-	vec4 l5 = vec4(0);
-	vec4 l6 = vec4(0);
-	vec4 l7 = vec4(0);
-	vec4 l8 = vec4(0);
-	l1 = (l0) - (5.0000000000e-01);
-	l2 = floor(l1);
-	l3 = (l1) - (l2);
-	l4 = ((U0)[0]) - (1.0);
-	l5 = texelFetch(T0, flipRows(ivec2(floor(clamp(l2, vec2(0.0), l4))), flipRowsOf[0]), 0);
-	l6 = texelFetch(T0, flipRows(ivec2(floor(clamp((l2) + (vec2(1.0, 0.0)), vec2(0.0), l4))), flipRowsOf[0]), 0);
-	l7 = texelFetch(T0, flipRows(ivec2(floor(clamp((l2) + (vec2(0.0, 1.0)), vec2(0.0), l4))), flipRowsOf[0]), 0);
-	l8 = texelFetch(T0, flipRows(ivec2(floor(clamp((l2) + (vec2(1.0)), vec2(0.0), l4))), flipRowsOf[0]), 0);
-	return mix(mix(l5, l6, (l3).x), mix(l7, l8, (l3).x), (l3).y);
+	l1 = max(((U0)[0]) - (5.0000000000e-01), vec2(5.0000000000e-01));
+	return __texelSample(T0, clamp(l0, vec2(5.0000000000e-01), l1), flipRowsOf[0]);
 }
 
 vec4 F22(in vec4 l0, in vec2 l1) {

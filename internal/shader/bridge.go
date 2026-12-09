@@ -162,15 +162,8 @@ func image%[1]dAt(p vec2) vec4 {
 // corner, blended between the centers of the four pixels around p, and
 // clamped to its edges, as linear filtering samples a texture.
 func image%[1]dSample(p vec2) vec4 {
-	q := p - 0.5
-	f := floor(q)
-	w := q - f
-	hi := %[2]s[%[1]d] - 1
-	a := __texelAt(__t%[1]d, clamp(f, vec2(0), hi))
-	b := __texelAt(__t%[1]d, clamp(f+vec2(1, 0), vec2(0), hi))
-	c := __texelAt(__t%[1]d, clamp(f+vec2(0, 1), vec2(0), hi))
-	d := __texelAt(__t%[1]d, clamp(f+vec2(1), vec2(0), hi))
-	return mix(mix(a, b, w.x), mix(c, d, w.x), w.y)
+	hi := max(%[2]s[%[1]d]-0.5, vec2(0.5))
+	return __texelSample(__t%[1]d, clamp(p, vec2(0.5), hi))
 }
 `, i, ImageSizesUniform)
 	}

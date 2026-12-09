@@ -135,6 +135,8 @@ func (c *compileContext) builtinFuncString(f shaderir.BuiltinFunc) string {
 		return "dFdy"
 	case shaderir.TexelAt:
 		return "texelFetch"
+	case shaderir.TexelSample:
+		return "textureLod"
 	default:
 		return string(f)
 	}

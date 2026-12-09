@@ -540,7 +540,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 					argts[i] = shaderir.Type{Main: shaderir.Float}
 				}
 				finalType = shaderir.Type{Main: shaderir.Mat4}
-			case shaderir.TexelAt:
+			case shaderir.TexelAt, shaderir.TexelSample:
 				if len(args) != 2 {
 					cs.addError(argCountErrorPos(e, argPositions, 2), fmt.Sprintf("number of %s's arguments must be 2 but %d", callee.BuiltinFunc, len(args)))
 					return nil, nil, nil, false

@@ -72,6 +72,8 @@ func (fn *fnc) builtin(e *shaderir.Expr, want shaderir.BasicType) value {
 		return value{c.constBool(true), shaderir.Type{Main: shaderir.Bool}}
 	case shaderir.TexelAt:
 		return fn.texelAt(args)
+	case shaderir.TexelSample:
+		return fn.texelSample(args)
 	case shaderir.DiscardF:
 		fail("discard as a function")
 	case shaderir.Dfdx, shaderir.Dfdy, shaderir.Fwidth:
@@ -359,5 +361,25 @@ func (fn *fnc) texelAt(args []shaderir.Expr) value {
 	hi := fn.val(opISub, v2i, size, c.splatConst(c.constInt(1), shaderir.Int, 2))
 	at := fn.ext(v2i, glslSMax, fn.ext(v2i, glslSMin, fn.val(opConvertFToS, v2i, fp), hi), c.null(v2i))
 	texel := fn.val(opImageFetch, v4, img, at, imageOperandLod, c.constInt(0))
+	return value{texel, shaderir.Type{Main: shaderir.Vec4}}
+}
+
+// texelSample compiles a hardware bilinear sample of an image at a pixel
+// position p (in texel coordinates from the top-left corner, clamped by the
+// bridge within the logical sub-bitmap bounds).
+func (fn *fnc) texelSample(args []shaderir.Expr) value {
+	c := fn.c
+	if args[0].Type != shaderir.TextureVariable {
+		fail("__texelSample of expression %d, not a texture", args[0].Type)
+	}
+	c.imageQuery = true
+	v2f, v2i, v4 := c.vecType(shaderir.Float, 2), c.vecType(shaderir.Int, 2), c.vecType(shaderir.Float, 4)
+	si := fn.val(opLoad, c.sampledImageType(), c.sampler(args[0].Index))
+	img := fn.val(opImage, c.imageType(), si)
+	sizeI := fn.val(opImageQuerySizeLod, v2i, img, c.constInt(0))
+	sizeF := fn.val(opConvertSToF, v2f, sizeI)
+	pos := fn.exprAs(&args[1], shaderir.Float)
+	uv := fn.val(opFDiv, v2f, pos.id, sizeF)
+	texel := fn.val(opImageSampleExplicitLod, v4, si, uv, imageOperandLod, c.constFloat(0))
 	return value{texel, shaderir.Type{Main: shaderir.Vec4}}
 }

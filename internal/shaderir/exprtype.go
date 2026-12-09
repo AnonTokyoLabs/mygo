@@ -137,7 +137,7 @@ func callType(e *Expr, env TypeEnv) Type {
 		return Type{Main: Vec2}
 	case Vec3F, Cross:
 		return Type{Main: Vec3}
-	case Vec4F, TexelAt:
+	case Vec4F, TexelAt, TexelSample:
 		return Type{Main: Vec4}
 	case IVec2F:
 		return Type{Main: IVec2}

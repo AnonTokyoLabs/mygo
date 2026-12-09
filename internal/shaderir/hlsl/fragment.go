@@ -59,6 +59,14 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int, instance s
 	for i := 0; i < lib.TextureCount; i++ {
 		lines = append(lines, fmt.Sprintf("Texture2D T%d : register(t%d);", i, texture+i))
 	}
+	if lib.TextureCount > 0 {
+		lines = append(lines, "",
+			"float4 __texelSample(Texture2D t, float2 p) {",
+			"\tfloat w, h;",
+			"\tt.GetDimensions(w, h);",
+			"\treturn t.SampleLevel(samp, p / float2(w, h), 0);",
+			"}")
+	}
 	lines = append(lines, "")
 	for _, f := range funcs {
 		lines = append(lines, c.function(lib, f, true)...)

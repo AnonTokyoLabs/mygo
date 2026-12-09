@@ -43,6 +43,12 @@ Texture2D T1 : register(t7);
 Texture2D T2 : register(t8);
 Texture2D T3 : register(t9);
 
+float4 __texelSample(Texture2D t, float2 p) {
+	float w, h;
+	t.GetDimensions(w, h);
+	return t.SampleLevel(samp, p / float2(w, h), 0);
+}
+
 uint F0(in uint l0);
 float F4(void);
 float4 F12(in float2 l0);
@@ -62,22 +68,8 @@ float F4(void) {
 
 float4 F12(in float2 l0) {
 	float2 l1 = 0.0;
-	float2 l2 = 0.0;
-	float2 l3 = 0.0;
-	float2 l4 = 0.0;
-	float4 l5 = 0.0;
-	float4 l6 = 0.0;
-	float4 l7 = 0.0;
-	float4 l8 = 0.0;
-	l1 = (l0) - (5.0000000000e-01);
-	l2 = floor(l1);
-	l3 = (l1) - (l2);
-	l4 = ((U0)[0]) - (1.0);
-	l5 = T0.Load(int3(int2(floor(clamp(l2, (float2)(0.0), l4))), 0));
-	l6 = T0.Load(int3(int2(floor(clamp((l2) + (float2(1.0, 0.0)), (float2)(0.0), l4))), 0));
-	l7 = T0.Load(int3(int2(floor(clamp((l2) + (float2(0.0, 1.0)), (float2)(0.0), l4))), 0));
-	l8 = T0.Load(int3(int2(floor(clamp((l2) + ((float2)(1.0)), (float2)(0.0), l4))), 0));
-	return lerp(lerp(l5, l6, (l3).x), lerp(l7, l8, (l3).x), (l3).y);
+	l1 = max(((U0)[0]) - (5.0000000000e-01), (float2)(5.0000000000e-01));
+	return __texelSample(T0, clamp(l0, (float2)(5.0000000000e-01), l1));
 }
 
 float4 F22(in float4 l0, in float2 l1) {

@@ -884,7 +884,7 @@ func (d *Device) Render(dr *Draw) ([]float32, error) {
 		views[i] = view
 	}
 	var sampler uintptr
-	if f.err == nil && f.ok(vk.createSampler(dev, &samplerCreateInfo{sType: sTypeSamplerCreateInfo, addrU: 2, addrV: 2, addrW: 2, maxLod: 0}, nil, &sampler), "vkCreateSampler") {
+	if f.err == nil && f.ok(vk.createSampler(dev, &samplerCreateInfo{sType: sTypeSamplerCreateInfo, mag: 1, min: 1, addrU: 2, addrV: 2, addrW: 2, maxLod: 0}, nil, &sampler), "vkCreateSampler") {
 		f.frees = append(f.frees, func() { vk.destroySampler(dev, sampler, nil) })
 	}
 	ubo, _ := f.buffer(bufferUsageUniform, 0, dr.Uniforms)
